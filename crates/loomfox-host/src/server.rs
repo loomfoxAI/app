@@ -79,6 +79,8 @@ struct Session {
     killed: bool,
     /// Claude Code's "trust this folder" prompt was seen and recorded as Needs you.
     trust_asked: bool,
+    /// Its trust prompt's Needs you is the latest word: the first key typed answers it.
+    trust_pending: bool,
     /// When someone last typed into it. Typing arrives as `TAKE` then `INPUT` from one client;
     /// an `INPUT` alone is the terminal answering the program's queries.
     last_typed: Instant,
@@ -346,9 +348,13 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                         session.lane.typed();
                         session.typed_at = Some(std::time::SystemTime::now());
                     }
-                    session.input.clone()
+                    let answered = std::mem::take(&mut session.trust_pending).then(|| session.info.meta["session"].as_str().map(PathBuf::from)).flatten();
+                    session.input.clone().map(|input| (input, answered))
                 });
-            if let Some(input) = input
+            if let Some((_, Some(file))) = &input {
+                answer_trust(file);
+            }
+            if let Some((input, _)) = input
                 && !input.push(frame.body)
             {
                 eprintln!("loomfox host: input for session {} dropped: its program isn't reading, or has closed", frame.id);
@@ -393,9 +399,18 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     let reply = |value: Value| {
         let _ = sender.send(Frame::json(kind::SPAWNED, token, &value));
     };
-    let Some(spec) = spec_from(request) else {
+    let Some(mut spec) = spec_from(request) else {
         return reply(json!({ "error": "bad spawn request" }));
     };
+    // A tab with a session file gets Loomfox's `claude` and `codex` wrappers first on its PATH:
+    // an agent typed into it reports through the same hooks as one Loomfox started.
+    #[cfg(unix)]
+    if request["meta"]["session"].as_str().is_some()
+        && let Some(shims) = std::env::current_exe().ok().and_then(|exe| crate::shims::install(&exe))
+    {
+        let added = crate::shims::tab_env(&spec.env, &spec.program, &shims);
+        spec.env.extend(added);
+    }
     let size = size_from(&request["size"]).unwrap_or_default();
     // Its run is this host's before the program can end (and rewrite the record).
     if let Some(file) = request["meta"]["session"].as_str() {
@@ -431,6 +446,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
             active: Some(client),
             killed: false,
             trust_asked: false,
+            trust_pending: false,
             last_typed: Instant::now(),
             typed_at: None,
             taking: None,
@@ -509,7 +525,10 @@ fn pump(state: &Shared, id: u64, lane: &Lane, mut output: Box<dyn PtyOutput>) {
         let asked = window.as_deref().and_then(asks_trust);
         if let Some(detail) = asked {
             match lock(state).sessions.get_mut(&id) {
-                Some(session) if !session.trust_asked => session.trust_asked = true,
+                Some(session) if !session.trust_asked => {
+                    session.trust_asked = true;
+                    session.trust_pending = true;
+                },
                 _ => continue,
             }
             if let Some(path) = file {
@@ -518,6 +537,21 @@ fn pump(state: &Shared, id: u64, lane: &Lane, mut output: Box<dyn PtyOutput>) {
                 let _ = loomfox_agents::session::append(&path, status);
             }
         }
+    }
+}
+
+/// A key typed at a trust prompt answers it: unless a hook has spoken since, its Needs you
+/// gives way to Idle (the agent's own hooks say what comes next).
+fn answer_trust(file: &Path) {
+    let latest = session::read(file).ok().and_then(|records| {
+        records.iter().rev().find_map(|record| match &record.event {
+            SessionEvent::Status { status, detail } => Some((*status, detail.clone())),
+            _ => None,
+        })
+    });
+    let trust = matches!(&latest, Some((loomfox_agents::SessionStatus::NeedsYou, Some(detail))) if detail == TRUST_DETAIL || detail == CODEX_TRUST_DETAIL);
+    if trust {
+        let _ = session::append(file, SessionEvent::Status { status: loomfox_agents::SessionStatus::Idle, detail: Some("trust answered".into()) });
     }
 }
 

@@ -21,6 +21,7 @@ pub mod client;
 pub mod launch;
 pub mod server;
 pub mod settle;
+pub mod shims;
 pub mod summon;
 mod transport;
 pub mod wake;

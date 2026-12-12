@@ -22,7 +22,7 @@ use crate::SessionStatus;
 use crate::session::{self, SessionEvent};
 
 /// The Claude Code hook events Loomfox listens to, and the status each means.
-pub const CLAUDE_HOOKS: [(&str, SessionStatus); 8] = [
+pub const CLAUDE_HOOKS: [(&str, SessionStatus); 9] = [
     ("SessionStart", SessionStatus::Idle),
     ("UserPromptSubmit", SessionStatus::Working),
     ("PreToolUse", SessionStatus::Working),
@@ -35,6 +35,9 @@ pub const CLAUDE_HOOKS: [(&str, SessionStatus); 8] = [
     ("Stop", SessionStatus::Ready),
     // The turn ended on an error (an API error, a rate limit) instead of with Stop.
     ("StopFailure", SessionStatus::Failed),
+    // Claude Code quit (back at a tab's shell) or cleared its conversation: idle until it says
+    // more; a program that ends right after has its exit recorded.
+    ("SessionEnd", SessionStatus::Idle),
 ];
 
 pub fn claude_status(event: &str) -> Option<SessionStatus> {
@@ -311,7 +314,8 @@ mod tests {
         assert_eq!(claude_status("UserPromptSubmit"), Some(SessionStatus::Working));
         assert_eq!(claude_status("PreToolUse"), Some(SessionStatus::Working));
         assert_eq!(claude_status("SessionStart"), Some(SessionStatus::Idle));
-        assert_eq!(claude_status("SessionEnd"), None);
+        assert_eq!(claude_status("SessionEnd"), Some(SessionStatus::Idle));
+        assert_eq!(claude_status("SubagentStop"), None);
     }
 
     #[test]

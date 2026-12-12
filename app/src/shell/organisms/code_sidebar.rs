@@ -97,6 +97,10 @@ pub(in crate::shell) fn session_face(
     if paused {
         return (Glyph::Paused, Glyph::Paused.word().into());
     }
+    // A session at its prompt is just idle (a bot's "Idle · no task" is about the bot).
+    if let Some(TaskState::Idle) = state {
+        return (Glyph::Idle, Glyph::Idle.word().into());
+    }
     if let Some(state) = state {
         return (Glyph::of(state), state.face(now).label);
     }
@@ -283,8 +287,9 @@ fn same_session(a: &Path, b: &Path) -> bool {
 }
 
 impl Shell {
-    /// A terminal tab's own state ([`session_face`]): an agent's from its session file, a
-    /// terminal's from its program; paused while its bot is.
+    /// A terminal tab's own state ([`session_face`]): an agent's from its session file, as is a
+    /// shell's once an agent typed into it has spoken (its hooks, through the tab's wrapper);
+    /// else a terminal's from its program. Paused while its bot is.
     pub(in crate::shell) fn terminal_face(
         &self,
         company: &CompanyView,
@@ -292,10 +297,11 @@ impl Shell {
         view: &crate::shell::organisms::terminal_view::TerminalView,
         now: u64,
     ) -> (Glyph, String) {
-        let state = matches!(view.launch(), Launch::Agent(_))
-            .then(|| view.session_path())
-            .flatten()
+        let agent = matches!(view.launch(), Launch::Agent(_));
+        let state = view
+            .session_path()
             .and_then(|file| company.home.sessions.iter().find(|open| same_session(&open.session.file, file)))
+            .filter(|open| agent || open.session.status.is_some())
             .map(|open| &open.state);
         let paused = fox
             .and_then(|fox| company.profile(fox))
@@ -1354,6 +1360,7 @@ mod tests {
         let asking = TaskState::NeedsYou { question: "Allow Bash?".into(), since: 0 };
         assert_eq!(face(Some(&asking), SessionStatus::Working, None, None, None, false), (Glyph::NeedsYou, "Needs you: Allow Bash?".into()));
         assert_eq!(face(None, SessionStatus::NeedsYou, None, None, Some("Which tone?"), false), (Glyph::NeedsYou, "Needs you: Which tone?".into()));
+        assert_eq!(face(Some(&TaskState::Idle), SessionStatus::Idle, None, None, None, false), (Glyph::Idle, "Idle".into()));
         let jobs = TaskState::Monitoring { commands: vec!["npm run dev".into()] };
         assert_eq!(face(Some(&jobs), SessionStatus::Ready, None, None, None, false), (Glyph::Monitoring, "Monitoring: npm run dev".into()));
         // Its program ended with its tab still open: how it ended.

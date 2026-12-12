@@ -1026,13 +1026,10 @@ fn home(
             }
         })
         .collect();
-    // A shell tab counts while an agent in it asks you something (the host saw a choice on its
-    // screen), as the Code sidebar shows it; a plain shell, or what the watcher put back once
-    // the choice went, never does.
-    let sessions: Vec<usage::Session> = every
-        .into_iter()
-        .filter(|session| session.agent != "shell" || session.status.as_deref() == Some("needs_you"))
-        .collect();
+    // A shell tab counts once an agent in it has said something (through the tab's wrapper and
+    // its hooks, or the host seeing its trust prompt): it is that agent's session. A plain shell
+    // never does.
+    let sessions: Vec<usage::Session> = every.into_iter().filter(|session| session.agent != "shell" || session.status.is_some()).collect();
     // Of each open task's sessions (by any bots and you) the one that most needs saying speaks
     // for it, the latest among equals ([`task_state::urgency`]); those of finished tasks are
     // over. One you closed is unlinked from its task: it never speaks for it.

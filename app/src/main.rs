@@ -61,6 +61,17 @@ fn main() {
         }
         return;
     }
+    // `shim`, `which-real`, `hook-settings`: a tab's `claude`/`codex` wrapper (see host::shims).
+    if let Some(result) = host::shims::run(&args) {
+        match result {
+            Ok(print) => println!("{print}"),
+            Err(error) => {
+                eprintln!("loomfox: {error}");
+                std::process::exit(127);
+            },
+        }
+        return;
+    }
     // `loomfox session-host`: the background process that keeps tabs' programs (see host.rs).
     if args.first().map(String::as_str) == Some("session-host") {
         let Some(dir) = host::dir() else {

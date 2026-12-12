@@ -25,8 +25,6 @@ use crate::usage::Session;
 pub const STALE_AFTER: u64 = 30 * 60;
 /// A task in progress with no agent session on it and no change for this long: no update.
 pub const QUIET_TASK_AFTER: u64 = 2 * 60 * 60;
-/// An agent that started but hasn't taken its first turn yet, for at most this long.
-const STARTING_FOR: u64 = 5 * 60;
 
 /// What the session host says of a session's program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -432,6 +430,11 @@ pub fn derive(status: TaskStatus, sessions: &[SessionFacts], app_started: u64, n
     if status == TaskStatus::Todo && !state.face(now).running {
         return TaskState::Queued;
     }
+    // At its prompt with nothing to say (Idle, or a plain session's finished turn): the task
+    // shows its own status.
+    if matches!(state, TaskState::Idle | TaskState::Done) {
+        return if status == TaskStatus::Doing { TaskState::NoSession } else { TaskState::Queued };
+    }
     state
 }
 
@@ -483,10 +486,18 @@ pub fn linked(session: &Session) -> bool {
     !session.closed && !session.exited
 }
 
+/// A bot's session dispatched on a task, expected to say `loomfox done`; every other session
+/// (yours, or a bot's with no task) is a plain one.
+pub fn worker_run(session: &Session) -> bool {
+    session.fox.as_deref().is_some_and(|fox| !fox.is_empty()) && session.task.is_some()
+}
+
 /// One session's own state, whatever its task's status: Done once its agent ran `loomfox done`
-/// (`reported`) or its program exited cleanly, else what its program and hooks last said.
+/// (`reported`), else what its program and hooks last said ([`session_state`]: a plain session
+/// whose program exited cleanly is done, a worker run that exited without a report stopped
+/// without reporting).
 pub fn for_session(facts: &SessionFacts, reported: bool, app_started: u64, now: u64) -> TaskState {
-    if reported || (facts.session.exited && facts.session.exit_code == Some(0)) {
+    if reported {
         return TaskState::Done;
     }
     session_state(facts, app_started, now)
@@ -509,13 +520,16 @@ fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState 
         .filter(|detail| !detail.is_empty() && !detail.chars().all(|ch| ch.is_ascii_alphabetic()));
     let turn_ended = matches!(status, Some("ready") | Some("idle"));
     let failed = |why: Option<String>| TaskState::Failed { why: why.unwrap_or_else(|| "the agent's turn failed".into()), since };
+    // A program that ended with its turn over: a worker run that never ran `loomfox done`
+    // stopped without reporting; any other session (yours, a bot's with no task) is done.
+    let ended_quietly = || if worker_run(session) { TaskState::StoppedNoReport { since, last_message: detail.clone() } } else { TaskState::Done };
     if session.exited {
         return match session.exit_code {
-            Some(0) => TaskState::StoppedNoReport { since, last_message: detail },
+            Some(0) => ended_quietly(),
             Some(code) => failed(Some(format!("exited with code {code}"))),
             None if status == Some("failed") => failed(detail),
             // A signal after the turn ended (its tab closed): it stopped, it wasn't cut off.
-            None if turn_ended => TaskState::StoppedNoReport { since, last_message: detail },
+            None if turn_ended => ended_quietly(),
             None => TaskState::Interrupted { since },
         };
     }
@@ -523,7 +537,7 @@ fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState 
         return failed(detail);
     }
     if facts.liveness == Liveness::Gone {
-        return if turn_ended { TaskState::StoppedNoReport { since, last_message: detail } } else { TaskState::Interrupted { since } };
+        return if turn_ended { ended_quietly() } else { TaskState::Interrupted { since } };
     }
     // Nobody can say whether its program still runs: neither running nor asking, whatever it
     // last said. No state outlives the session it came from.
@@ -534,11 +548,12 @@ fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState 
     match status {
         Some("needs_you") => TaskState::NeedsYou { question: detail.unwrap_or_default(), since },
         Some("ready") | Some("idle") if !facts.open_jobs.is_empty() => TaskState::Monitoring { commands: facts.open_jobs.clone() },
-        // Started, before its first turn.
-        Some("idle") if age < STARTING_FOR && session.started >= session.last.saturating_sub(STARTING_FOR) => {
-            TaskState::Working { detail: Some("Starting".into()) }
-        },
-        Some("ready") | Some("idle") => TaskState::StoppedNoReport { since, last_message: detail },
+        // Started (SessionStart), at its prompt before any turn: waiting for input.
+        Some("idle") => TaskState::Idle,
+        // Its turn ended (Stop) and its program is at its prompt: yours (or a bot's with no
+        // task) has finished and waits for you; a worker run waits for its next message.
+        Some("ready") if worker_run(session) => TaskState::Idle,
+        Some("ready") => TaskState::Done,
         // Working, or no hooks to say: evidence counts only while it is fresh and from this run.
         _ => {
             let restored = since < app_started && facts.liveness != Liveness::Alive;
@@ -635,30 +650,120 @@ mod tests {
         assert_eq!(Badge::Failed.counted(2), "2 failed");
     }
 
-    /// The screenshot: the task is doing, its Claude session ended its turn an hour ago and no
-    /// report came. Not "in progress", not dropped: stopped without reporting, in Needs you.
+    /// One case per row of the session status table: a real session log (as the hooks, the
+    /// host and `run_end` write it), read as the app reads it, for a plain session (yours, no
+    /// worker) and a worker run (a bot's session on a task).
+    #[test]
+    fn each_event_sequence_gives_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |ago: u64| crate::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW - ago));
+        let status = |status: &str, detail: &str, ago: u64| {
+            serde_json::json!({"ts": at(ago), "event": "status", "status": status, "detail": detail}).to_string()
+        };
+        let exit = |code: Option<i32>, how: &str, ago: u64| serde_json::json!({"ts": at(ago), "event": "exit", "code": code, "how": how}).to_string();
+        let start = |worker: bool| {
+            let mut line = serde_json::json!({"ts": at(50 * 60), "event": "start", "agent": "claude"});
+            if worker {
+                line["fox"] = "test_fox".into();
+                line["task"] = "1".into();
+            }
+            line.to_string()
+        };
+        let turn = || vec![status("working", "UserPromptSubmit", 230), status("working", "PreToolUse", 220), status("working", "PostToolUse", 210)];
+        let mut n = 0;
+        // (what happened, worker run, log lines after start, open jobs, `loomfox done` ran, liveness, state)
+        let mut check = |what: &str, worker: bool, lines: Vec<String>, jobs: &[&str], reported: bool, liveness: Liveness, want: TaskState| {
+            n += 1;
+            let file = dir.path().join(format!("{n}.jsonl"));
+            let text: Vec<String> = std::iter::once(start(worker)).chain(lines).collect();
+            std::fs::write(&file, text.join("\n")).unwrap();
+            let session = crate::usage::read_session(&file, "booking").unwrap();
+            assert_eq!(worker_run(&session), worker, "{what}");
+            let facts = SessionFacts { session: &session, liveness, open_jobs: jobs.iter().map(|job| job.to_string()).collect() };
+            assert_eq!(for_session(&facts, reported, NOW - 3 * HOUR, NOW), want, "{what} (worker run: {worker})");
+        };
+        let fresh = || vec![status("idle", "SessionStart", 4 * 60)];
+        let alive = Liveness::Alive;
+        for worker in [false, true] {
+            check("SessionStart, four minutes on", worker, fresh(), &[], false, alive, TaskState::Idle);
+            let mut working = fresh();
+            working.extend(turn());
+            check("prompt and tools", worker, working.clone(), &[], false, alive, TaskState::Working { detail: None });
+            let mut asking = working.clone();
+            asking.push(status("needs_you", "Claude needs your permission to use Bash", 200));
+            let question = TaskState::NeedsYou { question: "Claude needs your permission to use Bash".into(), since: NOW - 200 };
+            check("Notification asking permission", worker, asking, &[], false, alive, question);
+            let mut finished = working.clone();
+            finished.push(status("ready", "Stop", 100));
+            let at_prompt = if worker { TaskState::Idle } else { TaskState::Done };
+            check("Stop, program alive", worker, finished.clone(), &[], false, alive, at_prompt);
+            let monitoring = TaskState::Monitoring { commands: vec!["npm run dev".into()] };
+            check("Stop with background jobs", worker, finished.clone(), &["npm run dev"], false, alive, monitoring);
+            let mut api = working.clone();
+            api.push(status("failed", "API rate limit", 100));
+            check("StopFailure", worker, api, &[], false, alive, TaskState::Failed { why: "API rate limit".into(), since: NOW - 100 });
+            if worker {
+                check("loomfox done", worker, finished.clone(), &[], true, alive, TaskState::Done);
+            }
+            let mut clean = finished.clone();
+            clean.push(exit(Some(0), "exited", 50));
+            let ended = if worker { TaskState::StoppedNoReport { since: NOW - 50, last_message: None } } else { TaskState::Done };
+            check("program exits 0", worker, clean, &[], false, Liveness::Gone, ended);
+            let mut crashed = working.clone();
+            crashed.push(exit(Some(2), "exited", 50));
+            let failed = TaskState::Failed { why: "exited with code 2".into(), since: NOW - 50 };
+            check("program exits non-zero", worker, crashed, &[], false, Liveness::Gone, failed);
+            let mut lost = working.clone();
+            lost.push(exit(None, "host_lost", 50));
+            check("host lost", worker, lost, &[], false, Liveness::Gone, TaskState::Interrupted { since: NOW - 50 });
+            let trust = vec![status("needs_you", "Claude Code asks you to trust this folder once", 590)];
+            let asked = TaskState::NeedsYou { question: "Claude Code asks you to trust this folder once".into(), since: NOW - 590 };
+            check("trust prompt before any hook", worker, trust.clone(), &[], false, alive, asked);
+            let mut answered = trust.clone();
+            answered.push(status("idle", "SessionStart", 580));
+            check("first hook after the trust prompt", worker, answered, &[], false, alive, TaskState::Idle);
+            let quiet = vec![status("working", "PreToolUse", 45 * 60)];
+            check("alive mid-turn, no event for 30 min", worker, quiet, &[], false, alive, TaskState::Unverified { since: NOW - 45 * 60, after_restart: false });
+        }
+    }
+
+    /// A bot's run on a task ended its turn an hour ago and its program exited, and no report
+    /// came: stopped without reporting, in Needs you. Only a worker run whose program is gone.
     #[test]
     fn a_turn_that_ended_without_a_report_needs_you() {
-        let quiet = session(Some("ready"), HOUR);
-        let stopped = state(&quiet, Liveness::Alive);
+        let worker = |detail: Option<&str>| {
+            let mut run = session(Some("ready"), HOUR);
+            run.fox = Some("test_fox".into());
+            run.exited = true;
+            run.exit_code = Some(0);
+            run.detail = detail.map(str::to_string);
+            run
+        };
+        let stopped = state(&worker(None), Liveness::Gone);
         assert_eq!(stopped, TaskState::StoppedNoReport { since: NOW - HOUR, last_message: None });
-        let mut said = session(Some("ready"), HOUR);
-        said.detail = Some("Stop".into());
-        assert_eq!(state(&said, Liveness::Alive), stopped, "an event's name is no message");
-        said.detail = Some("The tests pass; the PR is open.".into());
-        assert!(matches!(state(&said, Liveness::Alive), TaskState::StoppedNoReport { last_message: Some(_), .. }));
+        assert_eq!(state(&worker(Some("Stop")), Liveness::Gone), stopped, "an event's name is no message");
+        let said = worker(Some("The tests pass; the PR is open."));
+        assert!(matches!(state(&said, Liveness::Gone), TaskState::StoppedNoReport { last_message: Some(_), .. }));
+        // Still at its prompt it waits for its next message; a plain session is done.
+        let mut alive = worker(None);
+        alive.exited = false;
+        alive.exit_code = None;
+        assert_eq!(state(&alive, Liveness::Alive), TaskState::Idle);
+        assert_eq!(state(&session(Some("ready"), HOUR), Liveness::Alive), TaskState::Done);
         let face = stopped.face(NOW);
         assert!(face.needs_you && !face.running);
         assert_eq!(face.label, "Stopped without reporting");
         assert_eq!(face.actions, &[Action::Reply, Action::Review, Action::MarkDone]);
-        // The same after the app restarted, before the host answered, or with the program gone.
-        assert_eq!(state(&quiet, Liveness::Unknown).kind(), Kind::StoppedNoReport);
-        assert_eq!(state(&quiet, Liveness::Gone).kind(), Kind::StoppedNoReport);
-        // A clean exit without a report too.
-        let mut exited = session(Some("working"), HOUR);
-        exited.exited = true;
-        exited.exit_code = Some(0);
+        // The same with the program gone before its exit was written; before the host answered
+        // it may still be at its prompt.
+        assert_eq!(state(&alive, Liveness::Gone).kind(), Kind::StoppedNoReport);
+        assert_eq!(state(&alive, Liveness::Unknown), TaskState::Idle);
+        // A clean exit mid-turn without a report too; a plain session's clean exit is done.
+        let mut exited = worker(None);
+        exited.status = Some("working".into());
         assert_eq!(state(&exited, Liveness::Gone).kind(), Kind::StoppedNoReport);
+        exited.fox = None;
+        assert_eq!(state(&exited, Liveness::Gone), TaskState::Done);
     }
 
     #[test]
@@ -857,7 +962,7 @@ mod tests {
         let mut cut = session(Some("working"), 60);
         cut.exited = true;
         assert_eq!(at(&cut, Liveness::Gone, false).kind(), Kind::Interrupted);
-        assert_eq!(at(&session(Some("ready"), 60), Liveness::Alive, false).kind(), Kind::StoppedNoReport);
+        assert_eq!(at(&session(Some("ready"), 60), Liveness::Alive, false), TaskState::Done, "a plain session's turn ended");
     }
 
     #[test]
@@ -910,10 +1015,11 @@ mod tests {
         newer.started = NOW - 120;
         let both = [facts(&quiet, Liveness::Alive), facts(&newer, Liveness::Alive)];
         assert_eq!(derive(TaskStatus::Doing, &both, 0, NOW).kind(), Kind::Working);
-        // Just started, before its first turn.
+        // Just started, at its prompt: idle, so the task shows its own status.
         let mut starting = session(Some("idle"), 30);
         starting.started = NOW - 30;
-        assert_eq!(derive(TaskStatus::Doing, &[facts(&starting, Liveness::Alive)], 0, NOW).face(NOW).label, "Working");
+        assert_eq!(state(&starting, Liveness::Alive), TaskState::Idle);
+        assert_eq!(derive(TaskStatus::Doing, &[facts(&starting, Liveness::Alive)], 0, NOW).face(NOW).label, "Doing");
     }
     fn held(blocked: Option<(&str, &str)>, open_deps: &[&str], paused: Option<&str>) -> Holds {
         Holds {
