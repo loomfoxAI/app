@@ -1,0 +1,466 @@
+//! The end of a session, in one place. Three records say a session is over: its session file's
+//! exit line, the session host's word that its program exited, and its dispatch's `ended` in
+//! `runs/{n}.toml`. [`end_session`] writes the two on disk together (the exit line if missing,
+//! then `ended` and how), hands the mail that waited for the run back to its worker, and lets
+//! the workflow it was a step of see it. The host calls it when a program exits or is killed,
+//! the app when a tab closes or the host is lost, `loomfox done` when a run reports, and
+//! [`reconcile`] for whatever ended while nobody was looking (a crash, a reboot).
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::Company;
+use crate::dispatch::{self, Run};
+use crate::mail::{self, Mailbox};
+use crate::platform::RealPath;
+
+/// A run recorded this recently may not be in the host yet (the record is written before its
+/// program is spawned): [`reconcile`] leaves it alone unless its session file says it ended.
+pub const SPAWN_GRACE: u64 = 30;
+
+/// How a session ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// `loomfox done`: the run reported. Its program may still run.
+    Done,
+    /// Its program exited by itself (`None`: a signal).
+    Exited(Option<i32>),
+    /// You ended it: closed its tab, discarded its task, stopped its workflow.
+    Closed,
+    /// The program went with the session host (a crash, a reboot) or with the app that ran it.
+    HostLost,
+    /// Its folder is gone (the project was removed or trashed).
+    FolderGone,
+    /// Its program never started.
+    SpawnFailed,
+}
+
+impl How {
+    /// What `ended_how` and the exit line's `how` say.
+    pub fn word(self) -> &'static str {
+        match self {
+            How::Done => "done",
+            How::Exited(_) => "exited",
+            How::Closed => "closed",
+            How::HostLost => "host_lost",
+            How::FolderGone => "folder_gone",
+            How::SpawnFailed => "spawn_failed",
+        }
+    }
+
+    /// The exit line's `code`.
+    pub fn code(self) -> Option<i32> {
+        match self {
+            How::Exited(code) => code,
+            _ => None,
+        }
+    }
+
+    /// Read back from an exit line.
+    pub fn from_line(code: Option<i32>, how: Option<&str>) -> How {
+        match how {
+            Some("closed") => How::Closed,
+            Some("host_lost") => How::HostLost,
+            Some("folder_gone") => How::FolderGone,
+            Some("spawn_failed") => How::SpawnFailed,
+            _ => How::Exited(code),
+        }
+    }
+}
+
+/// A session file's exit line, if it has one: its code and how.
+pub fn exit_line(session_file: &Path) -> Option<(Option<i32>, Option<String>)> {
+    let text = crate::read_regular(session_file)?;
+    text.lines().rev().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        (value.get("event")?.as_str()? == "exit").then(|| {
+            let code = value.get("code").and_then(serde_json::Value::as_i64).and_then(|code| i32::try_from(code).ok());
+            (code, value.get("how").and_then(serde_json::Value::as_str).map(str::to_string))
+        })
+    })
+}
+
+/// Appends the exit line to a session file that has none. A file that doesn't exist isn't made.
+/// True when it wrote one.
+pub fn write_exit_line(session_file: &Path, how: How) -> std::io::Result<bool> {
+    if !session_file.is_file() || exit_line(session_file).is_some() {
+        return Ok(false);
+    }
+    let mut line = serde_json::json!({ "ts": crate::time::now(), "event": "exit", "code": how.code(), "how": how.word() }).to_string();
+    line.push('\n');
+    // One write on a file opened for appending: hooks' lines and this one don't interleave.
+    let mut file = std::fs::OpenOptions::new().append(true).open(session_file)?;
+    file.write_all(line.as_bytes())?;
+    Ok(true)
+}
+
+/// Ends the session in `session_file`: its exit line (unless it only reported, [`How::Done`]),
+/// then its dispatch, if it is one and hasn't ended. Safe to call more than once and from more
+/// than one process: what is already recorded stays. The run it ended, if it ended one.
+pub fn end_session(session_file: &Path, how: How) -> Option<Run> {
+    exit(session_file, how);
+    let (company, run) = dispatch::by_session_file(session_file)?;
+    end_run(&company, run, how)
+}
+
+/// [`end_session`] for a run in hand (one whose program never started, say).
+pub fn end(company: &Path, run: Run, how: How) -> Option<Run> {
+    exit(&run.session_file, how);
+    end_run(company, run, how)
+}
+
+/// The exit line, unless the run only reported.
+fn exit(session_file: &Path, how: How) {
+    if how != How::Done
+        && let Err(error) = write_exit_line(session_file, how)
+    {
+        eprintln!("loomfox: could not write {}: {error}", session_file.display());
+    }
+}
+
+/// Marks `run` ended (`how`) unless it already is, as read from disk again: the host and the
+/// app may both get here, and a run that reported keeps its `done`. Its waiting mail goes back
+/// to its worker, and a workflow it was a step of fails or stops at once.
+pub fn end_run(company: &Path, run: Run, how: How) -> Option<Run> {
+    let mut run = dispatch::read(&run.file).unwrap_or(run);
+    if run.ended.is_some() {
+        return None;
+    }
+    run.ended = Some(crate::time::now());
+    run.ended_how = Some(how.word().to_string());
+    if let Err(error) = dispatch::save(&run) {
+        eprintln!("loomfox: could not end dispatch {}: {error}", run.n);
+        return None;
+    }
+    hand_back(company, &run);
+    if let Some(company) = Company::open(company) {
+        crate::workflow_run::reconcile(&company);
+    }
+    Some(run)
+}
+
+/// The mail that waited for an ended run: to another of its worker's runs still going, else to
+/// the worker's own box, which its next run is handed ([`dispatch::start`]).
+pub fn hand_back(company: &Path, run: &Run) {
+    let Some(worker) = &run.worker else { return };
+    let from = Mailbox::Dispatch(run.n);
+    if mail::waiting(company, &from).is_empty() {
+        return;
+    }
+    let other = Company::open(company).and_then(|company| {
+        dispatch::list(&company).into_iter().rev().find(|other| other.n != run.n && other.worker.as_deref() == Some(worker.as_str()) && other.ended.is_none())
+    });
+    let to = match other {
+        Some(other) => Mailbox::Dispatch(other.n),
+        None => Mailbox::Worker(worker.clone()),
+    };
+    if let Err(error) = mail::hand_over(company, &from, &to) {
+        eprintln!("loomfox: could not hand dispatch {}'s mail back: {error}", run.n);
+    }
+}
+
+/// The session files whose programs run: the session host's live sessions and the app's own
+/// terminals. Paths are kept and compared canonically, so a root reached through a symlink
+/// (`/var` and `/private/var`) is one root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveSet {
+    files: HashSet<PathBuf>,
+}
+
+impl LiveSet {
+    pub fn new(files: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self { files: files.into_iter().map(|file| canonical(&file)).collect() }
+    }
+
+    pub fn contains(&self, file: &Path) -> bool {
+        self.files.contains(file) || self.files.contains(&canonical(file))
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The files, canonical.
+    pub fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.files.iter().cloned()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.real_path().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Ends every run of `company` that is over though its record says otherwise: its session file
+/// has an exit line, its session file is gone, or (with `live`, the host's answer) its program
+/// isn't running. A run younger than [`SPAWN_GRACE`] with no exit line is left to start. Then
+/// the workflows look again. Returns the runs it ended.
+pub fn reconcile(company: &Company, live: Option<&LiveSet>) -> Vec<Run> {
+    let now = crate::time::now_secs();
+    let mut ended = Vec::new();
+    for run in dispatch::list(company).into_iter().filter(|run| run.ended.is_none()) {
+        let settled = crate::time::parse_rfc3339(&run.started).is_none_or(|started| started + SPAWN_GRACE <= now);
+        let how = match exit_line(&run.session_file) {
+            Some((code, how)) => How::from_line(code, how.as_deref()),
+            None if !settled => continue,
+            None if !run.session_file.exists() => How::FolderGone,
+            None => match live {
+                Some(live) if !live.contains(&run.session_file) => How::HostLost,
+                _ => continue,
+            },
+        };
+        if let Some(run) = end(&company.path, run, how) {
+            ended.push(run);
+        }
+    }
+    crate::workflow_run::reconcile(company);
+    ended
+}
+
+/// [`reconcile`] for every company under `root`.
+pub fn reconcile_root(root: &Path, live: Option<&LiveSet>) -> Vec<Run> {
+    let Ok(loomfox) = crate::Loomfox::open(root) else { return Vec::new() };
+    loomfox.globes().iter().flat_map(|globe| globe.companies()).flat_map(|company| reconcile(&company, live)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fox::{GOD, NewFox, create_fox};
+    use crate::mail::{Kind, NewMail, post};
+
+    /// `globes/me/companies/co`, with a folder project `shop` and two workers.
+    fn company() -> (tempfile::TempDir, Company) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("globes/me/companies/co");
+        std::fs::create_dir_all(path.join("projects/shop/sessions")).unwrap();
+        std::fs::write(path.join("company.toml"), "name = \"Co\"\n").unwrap();
+        std::fs::write(path.join("projects/shop/project.toml"), "name = \"Shop\"\nkind = \"folder\"\n").unwrap();
+        for (id, to) in [("reed", GOD), ("ren", "reed")] {
+            create_fox(&path, &NewFox { id: id.into(), name: id.to_uppercase(), reports_to: to.into(), ..NewFox::default() }).unwrap();
+        }
+        let company = Company::open(&path).unwrap();
+        (dir, company)
+    }
+
+    /// A dispatch to `worker`, its session file started (as a launch writes it), recorded
+    /// `age` seconds ago.
+    fn launched(company: &Company, worker: &str, age: u64) -> Run {
+        let project = company.projects().into_iter().find(|project| project.id == "shop").unwrap();
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = project.sessions_dir().join(format!("2026-12-12-000000-s{n}.jsonl"));
+        std::fs::write(&file, format!("{{\"ts\":\"{}\",\"event\":\"start\",\"agent\":\"claude\",\"fox\":\"{worker}\"}}\n", crate::time::now())).unwrap();
+        let mut run = crate::dispatch::start(&company.path, crate::dispatch::NewRun {
+            project: &project,
+            task: None,
+            worker: Some(worker.into()),
+            by: None,
+            goal: None,
+            channel: None,
+            agent: "claude".into(),
+            session_id: format!("s{n}"),
+            session_file: file,
+        })
+        .unwrap();
+        run.started = crate::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(crate::time::now_secs() - age));
+        crate::dispatch::save(&run).unwrap();
+        run
+    }
+
+    fn mail_to(company: &Company, n: u32) {
+        let mail = NewMail {
+            from: GOD.into(),
+            from_name: "You".into(),
+            to: format!("dispatch:{n}"),
+            kind: Kind::Message,
+            subject: String::new(),
+            body: "one more thing".into(),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+        };
+        post(&company.path, &Mailbox::Dispatch(n), mail).unwrap();
+    }
+
+    fn exit_lines(file: &Path) -> usize {
+        crate::read_regular(file).unwrap().lines().filter(|line| line.contains("\"event\":\"exit\"")).count()
+    }
+
+    #[test]
+    fn an_agent_that_exits_without_done_ends_its_run_and_its_mail_goes_back() {
+        let (_dir, company) = company();
+        let run = launched(&company, "ren", 0);
+        mail_to(&company, run.n);
+        let ended = end_session(&run.session_file, How::Exited(Some(0))).expect("its run ends");
+        assert_eq!(ended.ended_how.as_deref(), Some("exited"));
+        let read = crate::dispatch::get(&company, run.n).unwrap();
+        assert!(read.ended.is_some());
+        assert_eq!(exit_line(&run.session_file), Some((Some(0), Some("exited".into()))));
+        // The mail that waited for the run waits for the worker's next one now.
+        assert!(mail::waiting(&company.path, &Mailbox::Dispatch(run.n)).is_empty());
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Worker("ren".into())).len(), 1);
+        // Once only: a second end (the app, after the host) changes nothing.
+        assert!(end_session(&run.session_file, How::HostLost).is_none());
+        assert_eq!(exit_lines(&run.session_file), 1);
+        assert_eq!(crate::dispatch::get(&company, run.n).unwrap().ended_how.as_deref(), Some("exited"));
+        // The worker's next run is handed it.
+        let next = launched(&company, "ren", 0);
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Dispatch(next.n)).len(), 1);
+    }
+
+    /// Mail sent to a run after it ended (a message, or your answer to a question it asked
+    /// before it crashed) goes where its waiting mail went: never into a box nobody reads.
+    #[test]
+    fn mail_to_a_run_that_ended_reaches_its_worker() {
+        use crate::orchestrate::{self, Message, Sender, Sent};
+        let (_dir, company) = company();
+        let run = launched(&company, "ren", 0);
+        let asked = post(&company.path, &Mailbox::God, NewMail {
+            from: run.handle(),
+            from_name: "REN".into(),
+            to: GOD.into(),
+            kind: Kind::Question,
+            subject: "Colours".into(),
+            body: "Orange or cream?".into(),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+        })
+        .unwrap();
+        end_session(&run.session_file, How::HostLost).unwrap();
+        let to = run.handle();
+        let message = Message { to: &to, kind: Kind::Message, subject: String::new(), body: "Still there?".into(), reply_to: None, task: None, interrupt: false };
+        let sent = orchestrate::send(&company, &Sender::You, message, &[]).unwrap();
+        assert!(matches!(&sent, Sent::Posted(boxes) if boxes.iter().all(|(mailbox, _)| *mailbox == Mailbox::Worker("ren".into()))), "{sent:?}");
+        orchestrate::reply(&company, &Sender::You, &asked.id, "Cream.".into(), &[]).unwrap();
+        assert!(mail::waiting(&company.path, &Mailbox::Dispatch(run.n)).is_empty());
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Worker("ren".into())).len(), 2);
+        // Its next run is handed both.
+        let next = launched(&company, "ren", 0);
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Dispatch(next.n)).len(), 2);
+    }
+
+    #[test]
+    fn mail_of_an_ended_run_goes_to_its_workers_live_run() {
+        let (_dir, company) = company();
+        let first = launched(&company, "ren", 0);
+        let second = launched(&company, "ren", 0);
+        mail_to(&company, first.n);
+        end_session(&first.session_file, How::Closed).unwrap();
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Dispatch(second.n)).len(), 1);
+        assert_eq!(exit_line(&first.session_file), Some((None, Some("closed".into()))));
+    }
+
+    #[test]
+    fn a_run_that_reported_keeps_done() {
+        let (_dir, company) = company();
+        let mut run = launched(&company, "ren", 0);
+        run.ended = Some(crate::time::now());
+        run.ended_how = Some("done".into());
+        crate::dispatch::save(&run).unwrap();
+        // Its program exits later: the exit line is written, the run stays done.
+        assert!(end_session(&run.session_file, How::Exited(Some(0))).is_none());
+        assert_eq!(exit_lines(&run.session_file), 1);
+        assert_eq!(crate::dispatch::get(&company, run.n).unwrap().ended_how.as_deref(), Some("done"));
+    }
+
+    /// After a reboot (or a host crash) the new host runs nothing: every run that was going is
+    /// ended "host lost" when it starts, and so is any whose session file already says it
+    /// exited. One just recorded, still being launched, is left to start.
+    #[test]
+    fn after_a_reboot_every_stale_run_is_ended_on_start() {
+        let (dir, company) = company();
+        let stale: Vec<Run> = (0..3).map(|_| launched(&company, "ren", 3600)).collect();
+        let exited = launched(&company, "reed", 3600);
+        crate::run_end::write_exit_line(&exited.session_file, How::Exited(Some(2))).unwrap();
+        let launching = launched(&company, "reed", 1);
+        let ended = reconcile_root(dir.path(), Some(&LiveSet::default()));
+        assert_eq!(ended.len(), 4);
+        for run in &stale {
+            let read = crate::dispatch::get(&company, run.n).unwrap();
+            assert_eq!(read.ended_how.as_deref(), Some("host_lost"), "dispatch {}", run.n);
+            assert_eq!(exit_line(&run.session_file), Some((None, Some("host_lost".into()))));
+        }
+        assert_eq!(crate::dispatch::get(&company, exited.n).unwrap().ended_how.as_deref(), Some("exited"));
+        assert!(crate::dispatch::get(&company, launching.n).unwrap().ended.is_none());
+        // Nothing is left to read as working.
+        for run in &stale {
+            let session = crate::usage::read_session(&run.session_file, "shop").unwrap();
+            assert!(session.exited);
+            let facts = crate::task_state::SessionFacts { session: &session, liveness: crate::task_state::Liveness::Unknown, open_jobs: Vec::new() };
+            let state = crate::task_state::derive(crate::task::TaskStatus::Doing, &[facts], 0, crate::time::now_secs());
+            assert!(!state.face(crate::time::now_secs()).running, "{state:?}");
+        }
+        // Without the host's word, only exit lines count.
+        let quiet = launched(&company, "ren", 3600);
+        assert!(reconcile(&company, None).is_empty());
+        assert!(crate::dispatch::get(&company, quiet.n).unwrap().ended.is_none());
+    }
+
+    /// A Loomfox root reached through a symlink: the host lists the real path, the run was
+    /// recorded through the link (or the other way round). It is one file, and still live.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_root_is_one_root() {
+        let (dir, company) = company();
+        let link = dir.path().parent().unwrap().join(format!("lf-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let run = launched(&company, "ren", 3600);
+        let real = run.session_file.real_path().unwrap();
+        let linked = link.join(real.strip_prefix(dir.path().real_path().unwrap()).unwrap());
+        assert_ne!(linked, real);
+        for (listed, asked) in [(&real, &linked), (&linked, &real)] {
+            let live = LiveSet::new([listed.clone()]);
+            assert!(live.contains(asked), "{} listed, {} asked", listed.display(), asked.display());
+        }
+        // The run, recorded through the link, is live by the host's real path: not ended.
+        let through = Company::open(&link.join("globes/me/companies/co")).unwrap();
+        assert!(reconcile(&through, Some(&LiveSet::new([real.clone()]))).is_empty());
+        assert!(crate::dispatch::get(&company, run.n).unwrap().ended.is_none());
+        assert!(crate::orchestrate::is_live(&run, &[real]));
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    #[test]
+    fn a_session_whose_file_is_gone_is_ended() {
+        let (dir, company) = company();
+        let run = launched(&company, "ren", 3600);
+        std::fs::remove_file(&run.session_file).unwrap();
+        reconcile_root(dir.path(), None);
+        assert_eq!(crate::dispatch::get(&company, run.n).unwrap().ended_how.as_deref(), Some("folder_gone"));
+    }
+
+    /// A workflow's step whose worker exited without `loomfox done`: the run fails at that
+    /// step at once (no minute's wait), and closing it stops the run instead.
+    #[test]
+    fn a_workflow_step_whose_worker_exited_fails_the_run() {
+        use crate::workflow::{Step, Who, Workflow, WorksIn};
+        use crate::workflow_run::Status;
+        let (_dir, company) = company();
+        let one = |id: &str| Workflow {
+            id: id.into(),
+            name: "Check".into(),
+            budget_per_run: 10.0,
+            created: "2026-11-30T08:00:00Z".into(),
+            works_in: WorksIn { project: Some("shop".into()), channel: None },
+            steps: vec![Step { title: "Look".into(), rule: "Look.".into(), who: Who::Worker { id: "ren".into() } }],
+            ..Workflow::default()
+        };
+        for (id, how, status) in [("exits", How::Exited(Some(0)), Status::Failed), ("closed", How::Closed, Status::Stopped)] {
+            let workflow = crate::workflow::create(&company, &one(id)).unwrap();
+            let (mut flow, _) = crate::workflow_run::start_now(&company, &workflow).unwrap();
+            let run = launched(&company, "ren", 0);
+            crate::workflow_run::record_dispatch(&mut flow, run.n).unwrap();
+            end_session(&run.session_file, how).unwrap();
+            let read = crate::workflow_run::get(&company.path, &workflow.id, &flow.id).unwrap();
+            assert_eq!(read.status, status, "{id}: {}", read.reason);
+            assert!(read.ended.is_some());
+        }
+    }
+}

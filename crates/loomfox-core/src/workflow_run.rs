@@ -877,13 +877,20 @@ pub fn reconcile(company: &Company) -> Vec<Run> {
                 Some((Status::Stopped, format!("You stopped its task at step {at}.")))
             } else if run.status == Status::Running
                 && let Some(n) = run.current().and_then(|step| if step.ended.is_none() { step.dispatch } else { None })
-                // A minute's grace: `loomfox done` ends the dispatch just before it moves the run on.
-                && crate::dispatch::get(company, n)
-                    .and_then(|dispatch| dispatch.ended.as_deref().and_then(time::parse_rfc3339))
-                    .is_some_and(|ended| ended + 60 < time::now_secs())
+                && let Some(dispatch) = crate::dispatch::get(company, n)
+                && let Some(ended) = dispatch.ended.as_deref().and_then(time::parse_rfc3339)
+                // `loomfox done` ends the dispatch as it moves the run on: a minute's grace for
+                // that. Any other end (its program exited, you closed it, the host went) is final.
+                && (dispatch.ended_how.as_deref().is_some_and(|how| how != crate::run_end::How::Done.word()) || ended + 60 < time::now_secs())
             {
                 let who = run.current().and_then(|step| step.worker.clone()).unwrap_or_default();
-                Some((Status::Failed, format!("{who} stopped at step {at} without reporting.")))
+                Some(match dispatch.ended_how.as_deref() {
+                    Some("closed") => (Status::Stopped, format!("You closed {who}'s session at step {at}.")),
+                    Some("host_lost") => (Status::Failed, format!("{who}'s session was lost at step {at} (Loomfox or the computer restarted).")),
+                    Some("folder_gone") => (Status::Failed, format!("{who}'s folder went away at step {at}.")),
+                    Some("spawn_failed") => (Status::Failed, format!("{who}'s agent couldn't start at step {at}.")),
+                    _ => (Status::Failed, format!("{who} stopped at step {at} without reporting.")),
+                })
             } else {
                 None
             };

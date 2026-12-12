@@ -38,6 +38,7 @@ impl Glyph {
             TaskState::Monitoring { .. } => Glyph::Monitoring,
             TaskState::Unverified { after_restart: false, .. } => Glyph::NoUpdate,
             TaskState::Unverified { after_restart: true, .. } => Glyph::AfterRestart,
+            TaskState::Unheard { .. } => Glyph::NoUpdate,
             TaskState::NeedsYou { .. } => Glyph::NeedsYou,
             TaskState::StoppedNoReport { .. } => Glyph::Stopped,
             TaskState::Interrupted { .. } => Glyph::Interrupted,
@@ -257,6 +258,7 @@ mod tests {
             TaskState::Review,
             TaskState::Done,
             TaskState::WaitingOnYou { reason: String::new() },
+            TaskState::Unheard { since: 0 },
             TaskState::WaitingOn { on: "KTS-4".into() },
             TaskState::Paused { reason: None },
             TaskState::Idle,
@@ -266,9 +268,10 @@ mod tests {
             assert!(examples.iter().any(|state| state.kind() == kind), "no example of {kind:?}");
         }
         let glyphs: std::collections::HashSet<Glyph> = examples.iter().map(Glyph::of).collect();
-        // Queued and no agent on it share the hollow circle, and a task waiting on you takes
-        // the question, and one you closed is as quiet as Idle; every other state has its own.
-        assert_eq!(glyphs.len(), examples.len() - 3);
+        // Queued and no agent on it share the hollow circle, a task waiting on you takes the
+        // question, nothing heard takes No update's, and one you closed is as quiet as Idle;
+        // every other state has its own.
+        assert_eq!(glyphs.len(), examples.len() - 4);
         assert_eq!(Glyph::of(&TaskState::Closed { since: 0 }), Glyph::Idle);
         assert_eq!(Glyph::of(&examples[12]), Glyph::NeedsYou);
         // Each glyph's word is its state's name.

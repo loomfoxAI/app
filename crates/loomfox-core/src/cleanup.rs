@@ -1314,6 +1314,7 @@ mod tests {
             session_file: project.sessions_dir().join("s1.jsonl"),
             started: String::new(),
             ended: Some(time::now()),
+            ended_how: None,
             memory_base: None,
             memory: None,
             memory_conflict: Some(conflict.clone()),

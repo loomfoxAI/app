@@ -1052,6 +1052,7 @@ mod tests {
             session_file: sessions.join(format!("s{n}.jsonl")),
             started: String::new(),
             ended: None,
+            ended_how: None,
             memory_base: None,
             memory: None,
             memory_conflict: None,

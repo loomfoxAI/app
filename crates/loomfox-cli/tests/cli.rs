@@ -1899,3 +1899,203 @@ fn your_own_session_asks_for_a_bots_connector_as_you_and_you_decide() {
         .unwrap();
     assert_eq!(unknown.status.code(), Some(3));
 }
+
+// Every record of a session's end agrees, whoever ends it: the program exiting, you closing
+// it, its host dying, a reboot, its folder going away.
+
+#[cfg(unix)]
+fn run_record(env: &Env, n: u64) -> loomfox_core::dispatch::Run {
+    loomfox_core::dispatch::read(&env.company().join(format!("projects/booking/sessions/runs/{n}.toml"))).unwrap()
+}
+
+#[cfg(unix)]
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Starts a task on Ren with the stub Claude, returning its dispatch number and session file.
+#[cfg(unix)]
+fn start_one(env: &Env, claude: &str) -> (u64, PathBuf) {
+    env.booking();
+    env.stub("claude", claude);
+    let task = env.json(&["task", "create", "--project", "booking", "--title", "Calendar API", "--fox", "ren"]);
+    let started = env.json(&["task", "start", task["id"].as_str().unwrap(), "--agent", "claude"]);
+    (started["dispatch"].as_u64().unwrap(), PathBuf::from(started["session_file"].as_str().unwrap()))
+}
+
+/// The run as if it had been going for an hour (past the grace a launch gets).
+#[cfg(unix)]
+fn backdate(env: &Env, n: u64) {
+    let mut run = run_record(env, n);
+    run.started = "2026-01-01T00:00:00Z".into();
+    loomfox_core::dispatch::save(&run).unwrap();
+}
+
+#[cfg(unix)]
+fn host_pid(env: &Env) -> i32 {
+    std::fs::read_to_string(env.host.join("host.pid")).unwrap().trim().parse().unwrap()
+}
+
+/// A session host for `env` with its Loomfox folder at `root`, as `loomfox session-host`.
+#[cfg(unix)]
+fn start_host(env: &Env, root: &Path) {
+    let mut child = Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
+        .arg("session-host")
+        .env("HOME", &env.home)
+        .env("LOOMFOX_ROOT", root)
+        .env("LOOMFOX_HOST_DIR", &env.host)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Reaped once it leaves (the test's end kills it).
+    std::thread::spawn(move || child.wait());
+}
+
+#[cfg(unix)]
+fn hosted(env: &Env, file: &Path) -> Option<loomfox_host::Info> {
+    let host = loomfox_host::client::Host::connect(&env.host).ok()?;
+    let found = host.list().ok()?.into_iter().find(|info| info.meta["session"].as_str() == Some(&*file.to_string_lossy()));
+    host.close();
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_that_exits_without_done_ends_its_run_and_its_mail_goes_back() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 2");
+    env.ok(&["send", "--to", &format!("dispatch:{n}"), "--body", "One more thing"]);
+    wait_until("the run to end", || run_record(&env, n).ended.is_some());
+    let run = run_record(&env, n);
+    assert_eq!(run.ended_how.as_deref(), Some("exited"));
+    assert_eq!(loomfox_core::run_end::exit_line(&file), Some((Some(0), Some("exited".into()))));
+    let company = env.company();
+    use loomfox_core::mail::{Mailbox, waiting};
+    assert!(waiting(&company, &Mailbox::Dispatch(n as u32)).is_empty(), "nothing waits for a run that is over");
+    assert_eq!(waiting(&company, &Mailbox::Worker("ren".into())).len(), 1, "handed back to Ren");
+    let listed = env.json(&["dispatch", "list"]);
+    assert_eq!(listed["dispatches"][0]["running"], false);
+    assert_eq!(listed["dispatches"][0]["how"], "exited");
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_session_ends_its_run_as_closed_by_you() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    wait_until("the session in the host", || hosted(&env, &file).is_some());
+    let info = hosted(&env, &file).unwrap();
+    // What closing its tab does.
+    let host = loomfox_host::client::Host::connect(&env.host).unwrap();
+    host.kill_session(info.id).unwrap();
+    wait_until("the run to end", || run_record(&env, n).ended.is_some());
+    assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("closed"));
+    assert_eq!(loomfox_core::run_end::exit_line(&file), Some((None, Some("closed".into()))));
+    let session = loomfox_core::usage::read_session(&file, "booking").unwrap();
+    assert_eq!(session.exit_how.as_deref(), Some("closed"));
+    assert!(session.closed, "the same mark as closing its tab");
+    assert_eq!(session.outcome(), "closed by you");
+    host.close();
+}
+
+/// The host dies under the app: the app's link notices, starts a host again and settles the
+/// runs the old one took with it against the new one's (empty) list. Nothing reads Working.
+#[cfg(unix)]
+#[test]
+fn when_the_host_is_killed_the_app_reconnects_and_its_runs_end() {
+    use loomfox_core::task_state::{self, Liveness, SessionFacts};
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    backdate(&env, n);
+    // The new host's own sweep looks at another folder: what ends the run here is the app's.
+    let elsewhere = env.home.join("other-loomfox");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let starter: loomfox_host::client::Starter = {
+        let home = env.home.clone();
+        let host = env.host.clone();
+        let elsewhere = elsewhere.clone();
+        Box::new(move |_dir: &Path| {
+            Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
+                .arg("session-host")
+                .env("HOME", &home)
+                .env("LOOMFOX_ROOT", &elsewhere)
+                .env("LOOMFOX_HOST_DIR", &host)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map(|mut child| {
+                    std::thread::spawn(move || child.wait());
+                })
+        })
+    };
+    let link = loomfox_host::client::Link::with_starter(&env.host, Some(starter));
+    let first = link.get().expect("the host that runs the agent");
+    assert_eq!(link.generation(), 1);
+    let live = loomfox_host::settle::live_set(&first.list().unwrap());
+    assert!(live.contains(&file));
+    assert!(loomfox_core::run_end::reconcile_root(&env.root, Some(&live)).is_empty(), "a live run stays");
+
+    Process::new("kill").args(["-9", &host_pid(&env).to_string()]).status().unwrap();
+    wait_until("the app to notice", || first.went_away());
+    assert!(link.is_lost());
+    // The link comes back with a new host (after its retry wait).
+    wait_until("a new host", || link.get().is_some_and(|host| host.host_pid != first.host_pid));
+    assert_eq!(link.generation(), 2);
+    let host = link.get().unwrap();
+    let live = loomfox_host::settle::live_set(&host.list().unwrap());
+    assert!(!live.contains(&file), "the program went with the old host");
+    let ended = loomfox_core::run_end::reconcile_root(&env.root, Some(&live));
+    assert_eq!(ended.iter().map(|run| u64::from(run.n)).collect::<Vec<_>>(), vec![n]);
+    assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("host_lost"));
+    let session = loomfox_core::usage::read_session(&file, "booking").unwrap();
+    let now = loomfox_core::time::now_secs();
+    for liveness in [Liveness::Gone, Liveness::Unknown, Liveness::Alive] {
+        let facts = SessionFacts { session: &session, liveness, open_jobs: Vec::new() };
+        let state = task_state::derive(loomfox_core::task::TaskStatus::Doing, &[facts], 0, now);
+        assert!(!state.face(now).running, "{liveness:?}: {state:?}");
+        assert_ne!(state.kind(), task_state::Kind::Working);
+    }
+    assert_eq!(env.json(&["dispatch", "list", "--live"])["dispatches"].as_array().unwrap().len(), 0);
+    host.close();
+}
+
+/// A reboot: no host, and runs still marked going. The first host to start ends them all.
+#[cfg(unix)]
+#[test]
+fn after_a_reboot_the_first_host_ends_every_stale_run() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    backdate(&env, n);
+    Process::new("kill").args(["-9", &host_pid(&env).to_string()]).status().unwrap();
+    wait_until("the old host to go", || loomfox_host::client::Host::connect(&env.host).is_err());
+    assert!(run_record(&env, n).ended.is_none(), "nothing has looked yet");
+    start_host(&env, &env.root);
+    wait_until("the stale run to end", || run_record(&env, n).ended.is_some());
+    assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("host_lost"));
+    assert_eq!(loomfox_core::run_end::exit_line(&file), Some((None, Some("host_lost".into()))));
+}
+
+/// A session whose folder was removed under it: killed in the host, its run ended.
+#[cfg(unix)]
+#[test]
+fn a_session_whose_folder_is_removed_is_killed() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    wait_until("the session in the host", || hosted(&env, &file).is_some());
+    let info = hosted(&env, &file).unwrap();
+    let folder = PathBuf::from(info.meta["worktree"].as_str().unwrap());
+    std::fs::remove_dir_all(&folder).unwrap();
+    let host = loomfox_host::client::Host::connect(&env.host).unwrap();
+    let shown = loomfox_host::settle::settle(&host, host.list().unwrap());
+    assert!(shown.iter().all(|info| info.meta["session"].as_str() != Some(&*file.to_string_lossy())), "not shown as a tab");
+    wait_until("the session to go", || hosted(&env, &file).is_none_or(|info| info.exited.is_some()));
+    assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("folder_gone"));
+    host.close();
+}

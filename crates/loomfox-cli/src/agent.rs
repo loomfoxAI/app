@@ -104,14 +104,15 @@ pub fn live_folders() -> Option<Vec<std::path::PathBuf>> {
 
 /// The session files of running sessions, for the mailbox's handles. Empty when no host runs.
 pub fn live_session_files() -> Vec<std::path::PathBuf> {
-    let Some(host) = running_host() else { return Vec::new() };
-    let sessions = host.list().unwrap_or_default();
+    host_live_files().unwrap_or_default()
+}
+
+/// [`live_session_files`], or None when no host answered (nothing can be said of what runs).
+pub fn host_live_files() -> Option<Vec<std::path::PathBuf>> {
+    let host = running_host()?;
+    let sessions = host.list();
     host.close();
-    sessions
-        .iter()
-        .filter(|info| info.exited.is_none())
-        .filter_map(|info| info.meta["session"].as_str().map(std::path::PathBuf::from))
-        .collect()
+    Some(loomfox_host::settle::live_files(&sessions.ok()?))
 }
 
 /// Waits until the terminal's output has been quiet for `quiet` (at most `limit`).
@@ -514,9 +515,7 @@ pub fn launch_agent(
     let (_terminal, info) = match spawned {
         Ok(spawned) => spawned,
         Err(error) => {
-            let mut run = run;
-            run.ended = Some(loomfox_core::time::now());
-            let _ = dispatch::save(&run);
+            loomfox_core::run_end::end(&here.company.path, run, loomfox_core::run_end::How::SpawnFailed);
             return Err(format!("Could not start {}: {error}", spec.name).into());
         },
     };

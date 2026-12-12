@@ -92,7 +92,6 @@ impl Shell {
         let drafting = self.kickoff.as_ref().is_some_and(|kick| kick.company == company.path);
         let states: Vec<(&FoxView, WorkerState)> =
             company.profiles.iter().map(|fox| (fox, worker_state(fox, home))).collect();
-        let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
 
         // Banners: a worker stopped at its budget (until you answer it), or paused.
         let banners: Vec<AnyElement> = states
@@ -110,7 +109,8 @@ impl Shell {
         needs.retain(|need| !matches!(need, Need::Budget(fox) if states.iter().any(|(shown, state)| {
             shown.id == fox.id && matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !shown.kept_paused
         })));
-        let working = count(WorkerState::Working) + count(WorkerState::Browsing) + count(WorkerState::NeedsYou);
+        // The one "working" rule the sidebar and Bots use too.
+        let working = company.profiles.iter().filter(|fox| crate::shell::templates::companies::bot_working(fox, company, now)).count();
         let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
         if has_work {
             let alerts = self.budget_alerts(&states, theme, cx);

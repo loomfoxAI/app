@@ -135,6 +135,14 @@ impl Paths {
 /// Runs the host in `dir` until it has been idle for [`IDLE`] (`LOOMFOX_HOST_IDLE_SECS`).
 /// Returns at once if another host holds the lock.
 pub fn run(dir: &Path) -> io::Result<()> {
+    run_in(dir, None)
+}
+
+/// [`run`], first ending the runs under the Loomfox folder `root` that a host before this one
+/// left: a new host runs nothing, so after a crash or a reboot every run still marked going
+/// (past its launch grace) is over, "host lost" ([`loomfox_core::run_end::reconcile_root`]).
+/// Only for an explicit root: the `session-host` command passes its own; tests pass none.
+pub fn run_in(dir: &Path, root: Option<PathBuf>) -> io::Result<()> {
     prepare_dir(dir)?;
     let paths = Paths::new(dir);
     let Some(_lock) = transport::try_lock(&paths.lock)? else { return Ok(()) };
@@ -150,6 +158,15 @@ pub fn run(dir: &Path) -> io::Result<()> {
         .map(Duration::from_secs)
         .unwrap_or(IDLE);
     let state: Shared = Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), skills, ..State::default() }));
+    if let Some(root) = root {
+        // Off the accept loop: an app waiting to connect isn't held up by the sweep.
+        std::thread::spawn(move || {
+            let ended = loomfox_core::run_end::reconcile_root(&root, Some(&loomfox_core::run_end::LiveSet::default()));
+            if !ended.is_empty() {
+                eprintln!("loomfox host: ended {} runs an earlier host left going", ended.len());
+            }
+        });
+    }
     listener.set_nonblocking(true)?;
     {
         let state = state.clone();
@@ -516,9 +533,10 @@ fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<
     while !reader.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (pty, session_file, skills) = {
+    let (pty, session_file, skills, killed) = {
         let mut state = lock(state);
         let Some(session) = state.sessions.get_mut(&id) else { return };
+        let killed = session.killed;
         session.info.exited = Some(code);
         session.input = None;
         let exited = json!({ "code": code });
@@ -528,14 +546,14 @@ fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<
         if session.killed {
             state.sessions.remove(&id);
         }
-        (pty, file, state.skills.clone())
+        (pty, file, state.skills.clone(), killed)
     };
     // Dropping the PTY closes it (the program is already reaped).
     drop(pty);
     if let Some(path) = session_file {
-        if let Err(error) = session::append(&path, SessionEvent::Exit { code }) {
-            eprintln!("loomfox host: could not write {}: {error}", path.display());
-        }
+        // The exit line and the dispatch's end, together: an app closed it, or it exited.
+        let how = if killed { loomfox_core::run_end::How::Closed } else { loomfox_core::run_end::How::Exited(code) };
+        loomfox_core::run_end::end_session(&path, how);
         // The session's skill plugin, if it had one, is named after its session file.
         if let Some(id) = path.file_stem() {
             loomfox_core::session_skills::remove(&skills, &id.to_string_lossy());

@@ -404,7 +404,11 @@ pub(in crate::shell) fn step_cells(workflow: &Workflow, run: Option<&Run>, compa
                                 Some((glyph @ (Glyph::NeedsYou | Glyph::Stopped | Glyph::Failed | Glyph::Interrupted), live)) => {
                                     (glyph, format!("{} {}", glyph.word(), loomfox_core::time::ago(state_since(&live.state).unwrap_or(live.last), now)))
                                 },
-                                _ => (Glyph::Working, since.map(|since| format!("Working · {}", duration(now.saturating_sub(since)))).unwrap_or_else(|| "Working".into())),
+                                Some(_) => (Glyph::Working, since.map(|since| format!("Working · {}", duration(now.saturating_sub(since)))).unwrap_or_else(|| "Working".into())),
+                                // No session of its worker runs: being launched for a moment,
+                                // else not working, whatever the run's record still says.
+                                None if since.is_some_and(|since| now.saturating_sub(since) < loomfox_core::run_end::SPAWN_GRACE) => (Glyph::Working, "Starting".into()),
+                                None => (Glyph::Interrupted, "Not running".into()),
                             }
                         },
                         status => (Glyph::of_run(status), Glyph::of_run(status).word().into()),
