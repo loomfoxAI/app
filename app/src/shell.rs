@@ -837,18 +837,18 @@ impl Shell {
                 Err(error) => eprintln!("loomfox: {fox}'s settings weren't applied: {error}"),
             }
         }
-        // Codex starts in a folder Loomfox made without its trust prompt; any other folder asks.
-        if let Launch::Agent(spec) = &mut launch
-            && spec.id == "codex"
-        {
-            spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(&loomfox_core::Project::open(&project.path), path));
+        // An agent that can be told (Codex) starts in a folder Loomfox made without its trust
+        // prompt; any other folder asks.
+        if let Launch::Agent(spec) = &mut launch {
+            let trust = loomfox_core::worker::trust_args(spec.caps, &loomfox_core::Project::open(&project.path), path);
+            spec.args.splice(0..0, trust);
         }
-        // Claude, Codex and Devin cloud take the first prompt as an argument; others get it typed in.
+        // An agent that takes the first prompt as an argument gets it there; others get it typed in.
         let mut typed = None;
         if let Launch::Agent(spec) = &mut launch
             && let Some(text) = setup.prompt(prompt)
         {
-            if loomfox_agents::catalog::takes_prompt(&spec.id) {
+            if loomfox_agents::catalog::takes_prompt(spec) {
                 spec.args.push(text);
             } else {
                 typed = Some(text);
@@ -961,6 +961,7 @@ impl Shell {
                             install: None,
                             caps: &loomfox_core::agents::NONE,
                             recommended: None,
+                            variant_of: None,
                         }
                     }),
                 ),

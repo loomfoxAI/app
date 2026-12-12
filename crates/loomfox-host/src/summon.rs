@@ -24,13 +24,15 @@ use crate::launch;
 
 /// The agent `worker` runs with: its own choice, else the default installed agent
 /// ([`catalog::default_agent`]), from `globe`'s agents. Why there is none, when there isn't.
+/// With none found, the login shell's PATH is read again first ([`catalog::detect_fresh`]), so
+/// an agent installed while the host is up counts.
 pub fn agent_for(globe: &Path, company: &Company, worker: &str) -> Result<AgentSpec, String> {
     let chosen = company.foxes().into_iter().find(|fox| fox.id == worker).map(|fox| fox.agent).filter(|id| !id.trim().is_empty());
     let file = AgentsFile::load(&AgentsFile::path(globe)).unwrap_or_default();
     let agents = catalog::agents(&file);
     match chosen {
         Some(id) => agents.iter().find(|spec| spec.id == id.trim()).cloned().ok_or_else(|| format!("{worker}'s agent isn't set up in Settings › Agents.")),
-        None => catalog::default_agent(&agents, &catalog::detect(&agents, &catalog::agent_path()), None)
+        None => catalog::default_agent(&agents, &catalog::detect_fresh(&agents, None), None)
             .ok_or_else(|| catalog::no_agent_message(&agents)),
     }
 }
@@ -121,11 +123,9 @@ pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start)
     spec.args.splice(0..0, setup.args.iter().cloned());
     // An agent with no flag for the worker's instructions is told them before the prompt.
     let prompt = setup.prompt(Some(prompt)).unwrap_or_default();
-    if spec.id == "codex" {
-        spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(project, &folder));
-    }
-    // Claude, Codex and Devin cloud take the first prompt as an argument; others get it typed in.
-    let typed = if loomfox_agents::catalog::takes_prompt(&spec.id) {
+    spec.args.splice(0..0, loomfox_core::worker::trust_args(spec.caps, project, &folder));
+    // An agent that takes the first prompt as an argument gets it there; others get it typed in.
+    let typed = if loomfox_agents::catalog::takes_prompt(&spec) {
         spec.args.push(prompt);
         None
     } else {
@@ -365,6 +365,7 @@ mod tests {
             install: None,
             caps: &loomfox_core::agents::NONE,
             recommended: None,
+            variant_of: None,
         }
     }
 

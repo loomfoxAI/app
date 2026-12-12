@@ -69,7 +69,7 @@ use crate::fox::{fox_dir, set_table_value, set_top_level_value};
 
 /// What "Ask before" can name, with the words the settings page shows.
 pub const ASK_BEFORE: &[(&str, &str)] = &[
-    ("merge", "Merging to main"),
+    ("merge", "Merging into its base branch"),
     ("hire", "Hiring"),
     ("spend", "Spending past a limit"),
     ("publish", "Publishing"),
@@ -683,6 +683,15 @@ Needs you) and change nothing until they answer; reading needs no asking: {}.",
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The arguments that trust `folder` up front for an agent that can be told so
+/// ([`crate::agents::Caps::folder_trust`]); none for the others.
+pub fn trust_args(caps: &crate::agents::Caps, project: &crate::Project, folder: &Path) -> Vec<String> {
+    match caps.folder_trust {
+        crate::agents::FolderTrust::CodexConfig => codex_trust_args(project, folder),
+        crate::agents::FolderTrust::None => Vec::new(),
+    }
 }
 
 /// Codex's `-c projects={ "<dir>" = { trust_level = "trusted" } }` for a session in `folder`, so it

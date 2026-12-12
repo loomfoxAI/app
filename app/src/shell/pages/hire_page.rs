@@ -254,10 +254,17 @@ impl Shell {
     /// Why nothing can be generated: no installed agent answers one-shot calls. Names the ones
     /// that do.
     fn cant_generate(&self) -> String {
-        // One name per program: Claude Agent Teams is Claude Code.
+        match self.one_shot_agents().as_slice() {
+            [] => hire::CANT_GENERATE.to_string(),
+            names => format!("Generating needs {}. Install one in Settings › Agents, or fill the form yourself.", names.join(" or ")),
+        }
+    }
+
+    /// The agents that answer one-shot calls, one name per program (Claude Agent Teams is Claude
+    /// Code).
+    fn one_shot_agents(&self) -> Vec<String> {
         let mut programs: Vec<&str> = Vec::new();
-        let able: Vec<String> = self
-            .agents
+        self.agents
             .specs
             .iter()
             .filter(|spec| spec.caps.one_shot != loomfox_core::agents::OneShot::None)
@@ -267,20 +274,20 @@ impl Shell {
                 first
             })
             .map(|spec| spec.name.clone())
-            .collect();
-        match able.as_slice() {
-            [] => hire::CANT_GENERATE.to_string(),
-            names => format!("Generating needs {}. Install one in Settings › Agents, or fill the form yourself.", names.join(" or ")),
-        }
+            .collect()
     }
 
-    /// `fox` as the writer: its agent, model and instructions.
+    /// `fox` as the writer: its agent, model and instructions. A bot on an agent with no
+    /// one-shot mode can't be one: the message names its agent and the ones to switch to.
     pub(in crate::shell) fn writer_for(&self, company: &std::path::Path, fox: &crate::data::FoxView) -> Result<Writer, String> {
         let agent = self.agents.worker_agent(&fox.agent);
         if agent.is_empty() {
             return Err(self.agents.no_agent());
         }
         let spec = self.agents.spec(&agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", fox.name))?;
+        if spec.caps.one_shot == loomfox_core::agents::OneShot::None {
+            return Err(hire::cant_write_as(&fox.name, &spec.name, &self.one_shot_agents()));
+        }
         Ok(Writer {
             who: fox.name.clone(),
             caps: spec.caps,

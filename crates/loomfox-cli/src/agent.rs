@@ -442,9 +442,7 @@ pub fn launch_agent(
         setup = loomfox_core::worker::session_args(&here.company.path, fox, &spec.id, spec.caps, &project.sessions_dir(), session)?;
         spec.args.splice(0..0, std::mem::take(&mut setup.args));
     }
-    if spec.id == "codex" {
-        spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(&project, &folder));
-    }
+    spec.args.splice(0..0, loomfox_core::worker::trust_args(spec.caps, &project, &folder));
     let prompt = prompt.or_else(|| {
         task.as_ref().map(|item| {
             let ask = if item.body.trim().is_empty() {
@@ -456,10 +454,10 @@ pub fn launch_agent(
             format!("{ask}\n\n{}", loomfox_core::dispatch::FINISH)
         })
     });
-    // Claude, Codex and Devin cloud take the first prompt as an argument; others get it typed in.
+    // An agent that takes the first prompt as an argument gets it there; others get it typed in.
     let mut typed = None;
     if let Some(prompt) = setup.prompt(prompt) {
-        if loomfox_agents::catalog::takes_prompt(&spec.id) {
+        if loomfox_agents::catalog::takes_prompt(&spec) {
             spec.args.push(prompt);
         } else {
             typed = Some(prompt);
