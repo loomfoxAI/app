@@ -706,7 +706,6 @@ impl Shell {
         };
         let spend =
             spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
-        let pro = crate::shell::pages::storefront::pro_tag(&crate::tokens::fonts::mono(cx)).into_any_element();
         let projects =
             company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
                 let id = project.id.clone();
@@ -836,7 +835,7 @@ impl Shell {
                         .child(nav("skills", ZAP, "Skills".into(), Page::Skills, None, cx))
                         .child(nav("connectors", PLUG, "Connectors".into(), Page::Connectors, None, cx))
                         .child(nav("spend", CIRCLE_DOLLAR_SIGN, "Spend".into(), Page::Spend, spend, cx))
-                        .child(nav("storefront", STORE, "Storefront".into(), Page::Storefront, Some(pro), cx)),
+                        .child(nav("storefront", STORE, "Storefront".into(), Page::Storefront, None, cx)),
                 ),
             )
     }
