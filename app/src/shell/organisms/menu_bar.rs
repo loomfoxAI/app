@@ -31,6 +31,10 @@ pub(in crate::shell) struct MenuBarUi {
     pub last: Option<MenuState>,
     /// A short message in a dialog: (title, text).
     pub notice: Option<(String, String)>,
+    /// A page the notice offers to open (a newer release's), beside OK.
+    pub notice_link: Option<String>,
+    /// Check for Updates is asking GitHub.
+    pub checking_updates: bool,
     pub shortcuts: bool,
     /// Company settings: monthly budget and alert percentage.
     pub settings: Option<(Entity<TextInput>, Entity<TextInput>)>,
@@ -219,7 +223,41 @@ impl Shell {
 
     fn notice(&mut self, title: &str, text: String, cx: &mut Context<Self>) {
         self.bar.notice = Some((title.to_string(), text));
+        self.bar.notice_link = None;
         cx.notify();
+    }
+
+    /// Check for Updates: a newer build already in the bundle offers its relaunch; otherwise the
+    /// newest published release is asked for, off the UI thread, and the answer is said as it
+    /// is: up to date, a newer release (with its page), or couldn't check.
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if let Some((bundle, started)) = self.updates.watched.clone()
+            && let Some(found) = crate::update::check(&bundle, started)
+        {
+            self.offer_update(Some(found), cx);
+            return;
+        }
+        if self.bar.checking_updates {
+            return;
+        }
+        self.bar.checking_updates = true;
+        // Screenshot runs don't leave the machine unless pointed at a local releases address.
+        let offline = cfg!(feature = "screenshot")
+            && std::env::var_os("LOOMFOX_SCREENSHOT").is_some()
+            && std::env::var_os("LOOMFOX_RELEASES_URL").is_none();
+        let job = cx.background_executor().spawn(async move {
+            if offline { crate::update::Published::Unknown("Screenshot runs don't go online.".into()) } else { crate::update::check_published() }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.bar.checking_updates = false;
+                let (title, text, link) = published_notice(env!("CARGO_PKG_VERSION"), &found);
+                this.notice(&title, text, cx);
+                this.bar.notice_link = link;
+            });
+        })
+        .detach();
     }
 
     /// A read-only Markdown tab, or the text in a dialog when no row is selected.
@@ -340,7 +378,6 @@ impl Shell {
         let can_resume = company
             .is_some_and(|company| company.profiles.iter().any(|fox| fox.paused_reason.as_deref() == Some("manual")));
         let tabs = self.mode == CODE_MODE && self.active_set().is_some_and(|set| set.tabs.len() > 1);
-        let updates = crate::update::bundle().is_some();
         let notes = self.updates.ready.is_some()
             || crate::update::bundle().is_some_and(|b| b.join("Contents/Resources/RELEASE_NOTES.md").exists());
         let switch = self.companies.len() > 1;
@@ -353,15 +390,7 @@ impl Shell {
             );
             this.notice("Loomfox", text, cx);
         }))
-        .when(updates, |root| {
-            root.on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
-                let Some((bundle, started)) = this.updates.watched.clone() else { return };
-                match crate::update::check(&bundle, started) {
-                    Some(found) => this.offer_update(Some(found), cx),
-                    None => this.notice("Loomfox is up to date", "This is the newest build.".into(), cx),
-                }
-            }))
-        })
+        .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| this.check_for_updates(cx)))
         .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
             this.go_code(cx);
             this.open_agent_settings(cx);
@@ -595,7 +624,20 @@ impl Shell {
                         .child(div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(text)),
                 ),
             )
-            .footer(crate::shell::pages::onboarding::probed("notice-ok", Button::new("notice-ok", "OK").on_click(close)))
+            .footer(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(self.bar.notice_link.clone().map(|url| {
+                        crate::shell::pages::onboarding::probed(
+                            "notice-link",
+                            Button::new("notice-link", "Open release page")
+                                .variant(ButtonVariant::Outline)
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_in_browser(&url, cx))),
+                        )
+                    }))
+                    .child(crate::shell::pages::onboarding::probed("notice-ok", Button::new("notice-ok", "OK").on_click(close))),
+            )
             .into_any_element()
     }
 
@@ -776,5 +818,50 @@ impl Shell {
             .child(div().text_sm().text_color(theme.muted_foreground).child(text))
             .footer(footer)
             .into_any_element()
+    }
+}
+
+/// Check for Updates' answer as a notice: (title, text, page to open).
+fn published_notice(running: &str, found: &crate::update::Published) -> (String, String, Option<String>) {
+    use crate::update::Published;
+    match found {
+        Published::UpToDate { latest } if latest == running => {
+            ("Loomfox is up to date".into(), format!("Loomfox {running} is the newest release."), None)
+        },
+        Published::UpToDate { latest } => (
+            "Loomfox is up to date".into(),
+            format!("This build ({running}) is newer than the newest release ({latest})."),
+            None,
+        ),
+        Published::Available { version, url } => (
+            format!("Loomfox {version} is available"),
+            format!("You have {running}. The release page has the download and what changed."),
+            Some(url.clone()),
+        ),
+        Published::Unknown(why) => (
+            "Couldn't check for updates".into(),
+            format!("Loomfox couldn't read the newest release from GitHub ({why}). Check your connection and try again."),
+            None,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod update_notice_tests {
+    use super::published_notice;
+    use crate::update::Published;
+
+    #[test]
+    fn check_for_updates_says_each_answer_honestly() {
+        let (title, _, link) = published_notice("0.1.3", &Published::UpToDate { latest: "0.1.3".into() });
+        assert_eq!((title.as_str(), link), ("Loomfox is up to date", None));
+        let (_, text, _) = published_notice("0.2.0", &Published::UpToDate { latest: "0.1.3".into() });
+        assert!(text.contains("newer than the newest release (0.1.3)"), "{text}");
+        let url = "https://github.com/loomfoxAI/loomfox/releases/tag/v0.2.0".to_string();
+        let (title, _, link) = published_notice("0.1.3", &Published::Available { version: "0.2.0".into(), url: url.clone() });
+        assert_eq!((title.as_str(), link), ("Loomfox 0.2.0 is available", Some(url)));
+        let (title, text, link) = published_notice("0.1.3", &Published::Unknown("Could not resolve host".into()));
+        assert_eq!((title.as_str(), link), ("Couldn't check for updates", None));
+        assert!(!text.contains("up to date"), "{text}");
     }
 }

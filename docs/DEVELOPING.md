@@ -357,10 +357,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   The email is never written to disk. `send(base, email)` posts
   `{"email", "modes": ["market"], "source": "app-storefront", "website": ""}` to
   `{base}/api/waitlist` (the `loomfoxAI/waitlist` service) with `curl`, the body on its stdin.
-  `base_url()` is `LOOMFOX_WAITLIST_URL`, used only when it is `https://` (or `http://` to
-  `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
-  nothing); there is no built-in address. The email box takes
-  Return as Join.
+  `base_url()` is `DEFAULT_URL` (the deployed service the landing site's form posts to) unless
+  `LOOMFOX_WAITLIST_URL` is set: then that address, used only when it is `https://` (or `http://`
+  to `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
+  nothing), and set but empty means nothing is sent. The email box takes Return as Join.
 
 ### Session records (loomfox-agents)
 
@@ -1239,12 +1239,13 @@ address and title).
     `loomfox_core::finance` still reads them. Globe connectors are
     added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of
     its own for them. Hire a bot still offers only the company's own connectors.
-  - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
-    Upgrade to Pro: Market isn't open, so there are no packages, orders, releases, payments or
-    accounts, and the cards behind the paywall are empty. Publish and New package are disabled.
-    Join sends the email only when you press it, and only when `LOOMFOX_WAITLIST_URL` is set
-    (no release build sets it yet). Without it, the join is kept on this Mac (`sent = false`) and
-    nobody is told. A failed send shows the service's error and isn't remembered. The waitlist is
+  - Storefront is only the Market waitlist (design board 25, without its Pro tier: selling has
+    no paid tier). Market mode shows the same page, for the open company or else the active
+    globe. Market isn't open, so there are no packages, orders, releases, payments or accounts,
+    and the cards behind the waitlist card are empty. Publish and New package are disabled.
+    Join sends the email only when you press it, to the waitlist service (`LOOMFOX_WAITLIST_URL`
+    overrides its address; set but empty keeps the join on this Mac, `sent = false`, and nobody
+    is told). A failed send shows the service's error and isn't remembered. The waitlist is
     per globe, not per company, and there is no way to leave it from the app (delete
     `waitlist.toml`).
   - Spend per project comes from each usage line's `project`; lines written before lines named

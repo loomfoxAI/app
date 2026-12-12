@@ -21,7 +21,7 @@ mod templates;
 
 use molecules::foxes::NewFoxForm;
 use organisms::menu::{AgentSettings, Agents, Menu};
-use templates::code_mode::{empty_state, placeholder_mode};
+use templates::code_mode::empty_state;
 
 use gpui::{AnyElement, App, Bounds, Context, Div, Hsla, Pixels, SharedString, Subscription, Window, div, point, prelude::*, px, svg};
 
@@ -1791,7 +1791,7 @@ impl Render for Shell {
         } else if self.new_co.is_some() {
             self.new_company_page(&theme, window, cx)
         } else if self.mode == MARKET_MODE {
-            placeholder_mode(MODES[self.mode], &theme).into_any_element()
+            self.market_page(&theme, cx)
         } else if self.agent_settings.open && self.companies.is_empty() {
             // Settings (Manage globes… among the ways in) opens from an empty globe too.
             self.settings_page(&theme, cx)

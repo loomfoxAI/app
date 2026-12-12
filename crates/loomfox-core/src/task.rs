@@ -877,9 +877,16 @@ pub fn diff(project: &Project, task: &Task) -> Result<Vec<git::FileDiff>, String
     git::diff_from(&task.dir, &base)
 }
 
+/// The branch `task` merges into: its own `base`, else the repository's
+/// [`git::default_base`], else the branch `repo` has checked out. What merging, its preview and
+/// pull requests use, so copy that names the base names this one.
+pub fn base_branch(repo: &Path, task: &Task) -> Option<String> {
+    task.base.clone().filter(|base| !base.trim().is_empty()).or_else(|| git::default_base(repo)).or_else(|| git::current_branch(repo))
+}
+
 pub(crate) fn git_parts(project: &Project, task: &Task) -> Result<(PathBuf, String, String), String> {
     let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
-    let base = task.base.clone().or_else(|| git::current_branch(&repo)).ok_or("The task has no base branch.")?;
+    let base = base_branch(&repo, task).ok_or("The task has no base branch.")?;
     let branch = task.branch.clone().ok_or("The task has no branch of its own.")?;
     Ok((repo, base, branch))
 }
@@ -1169,6 +1176,23 @@ pub(crate) mod tests {
         assert_eq!(get(&project, &[], "2").unwrap().status, TaskStatus::Review);
         assert_eq!(assign(&project, &moved, Some("kit")).unwrap().fox.as_deref(), Some("kit"));
         assert!(get(&project, &[], "../1").is_err());
+    }
+
+    #[test]
+    fn a_task_without_a_base_merges_into_the_default_base_not_main_by_name() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let made = create(&project, &NewTask { title: "Any".into(), ..NewTask::default() }).unwrap();
+        let task = |base: Option<&str>| Task { base: base.map(str::to_string), ..made.clone() };
+        // On a topic branch, the default base still wins over what is checked out.
+        git::tests::run(&repo, &["checkout", "-q", "-b", "topic"]);
+        assert_eq!(base_branch(&repo, &task(None)).as_deref(), Some("main"));
+        assert_eq!(base_branch(&repo, &task(Some("release"))).as_deref(), Some("release"));
+        // A repository whose only branch is trunk: no main to guess.
+        git::tests::run(&repo, &["branch", "-q", "-m", "main", "trunk"]);
+        git::tests::run(&repo, &["checkout", "-q", "trunk"]);
+        git::tests::run(&repo, &["branch", "-q", "-D", "topic"]);
+        assert_eq!(base_branch(&repo, &task(None)).as_deref(), Some("trunk"));
     }
 
     #[test]
