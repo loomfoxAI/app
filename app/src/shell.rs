@@ -63,6 +63,8 @@ gpui::actions!(
         ActivateTab7,
         ActivateTab8,
         ActivateTab9,
+        /// ⌘S on a bot's page: saves its unsaved changes.
+        SaveBot,
     ]
 );
 
@@ -71,6 +73,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-t", NewTerminal, None),
         gpui::KeyBinding::new("cmd-s", crate::shell::organisms::markdown::Save, Some("Markdown")),
+        // Anywhere on a bot's page, focused field or not; a markdown file's own ⌘S wins inside it.
+        gpui::KeyBinding::new("cmd-s", SaveBot, None),
         gpui::KeyBinding::new("cmd-alt-t", StartLastAgent, None),
         gpui::KeyBinding::new("cmd-w", CloseTab, None),
         gpui::KeyBinding::new("cmd-1", ActivateTab1, None),
@@ -433,32 +437,17 @@ impl Shell {
         let group_handle = gpui::Focusable::focus_handle(shell.projects.group_name.read(cx), cx);
         let group_blur = cx.on_blur(&group_handle, window, |this, _, cx| this.finish_group_edit(true, cx));
         shell._subscriptions.push(group_blur);
-        // Settings › a worker: Return saves a field; Instructions saves when it loses focus.
-        for (input, field) in [
-            (shell.ws.name.clone(), "name"),
-            (shell.ws.role.clone(), "role"),
-            (shell.ws.model.clone(), "model"),
-            (shell.ws.monthly.clone(), "monthly"),
-            (shell.ws.per_task.clone(), "per_task"),
+        // The bot page's fields: its Save bar shows once one differs from what is saved. Return
+        // saves nothing on its own; Save or ⌘S does.
+        for input in [
+            shell.ws.name.clone(),
+            shell.ws.role.clone(),
+            shell.ws.model.clone(),
+            shell.ws.monthly.clone(),
+            shell.ws.per_task.clone(),
+            shell.ws.soul.clone(),
+            shell.ws.instructions.clone(),
         ] {
-            let saved = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
-                if let InputEvent::Submit(_) = event {
-                    this.ws_save_field(field, cx);
-                }
-            });
-            shell._subscriptions.push(saved);
-            let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
-            let blurred = cx.on_blur(&handle, window, move |this, _, cx| this.ws_save_field(field, cx));
-            shell._subscriptions.push(blurred);
-        }
-        let instructions = gpui::Focusable::focus_handle(shell.ws.instructions.read(cx), cx);
-        let instructions_blur = cx.on_blur(&instructions, window, |this, _, cx| this.ws_save_field("instructions", cx));
-        shell._subscriptions.push(instructions_blur);
-        let soul = gpui::Focusable::focus_handle(shell.ws.soul.read(cx), cx);
-        let soul_blur = cx.on_blur(&soul, window, |this, _, cx| this.ws_save_field("soul", cx));
-        shell._subscriptions.push(soul_blur);
-        // Their Save and Discard show once the text differs from what is saved.
-        for input in [shell.ws.soul.clone(), shell.ws.instructions.clone()] {
             let typed = cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
             shell._subscriptions.push(typed);
         }
@@ -685,6 +674,9 @@ impl Shell {
     }
 
     fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix != self.company && self.bot_blocks(pages::bot_edit::Leave::Company(ix), cx) {
+            return;
+        }
         self.company = ix;
         self.sync_agents(cx);
         self.load_page_data(cx);
@@ -1420,9 +1412,12 @@ impl Shell {
         }
     }
 
-    /// Opens Settings for the worker `fox` (an id), as its menu's "Manage worker" does.
+    /// Opens bot `fox`'s page (`{id}` or `{id}:{old settings section}`, such as `fern:Browser`)
+    /// on the tab that section is on now.
     pub fn show_worker_settings(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_worker_settings(fox.to_string(), window, cx);
+        let (id, section) = fox.split_once(':').unwrap_or((fox, ""));
+        let tab = pages::bot_edit::settings_tab(section);
+        self.open_bot(id, tab, window, cx);
     }
 
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
@@ -1696,7 +1691,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_undo={:?} org_drag={:?} np_source={:?} np_trust={} \
-             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={}",
+             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={} bot_tab={:?} bot_dirty={} bot_leave={:?}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1827,6 +1822,9 @@ impl Shell {
             self.bots.group,
             self.bots.search.read(cx).text(),
             self.profile.open,
+            self.co.worker_tab,
+            self.bot_dirty(cx),
+            self.co.bot.leave,
         )
     }
 

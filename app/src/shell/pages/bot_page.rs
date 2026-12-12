@@ -1,8 +1,10 @@
 //! A bot's page: its header (portrait, status, role, manager, agent, Message and Assign task)
-//! over seven tabs: Profile (its soul.md, identity and what it may do), Skills & memories,
-//! Connectors, Tasks, Runs, Costs and Budget.
+//! over eight tabs: Profile (its soul.md, instructions, identity, agent, what it may do, and
+//! Pause or remove), Skills & memories, Connectors, Tasks, Runs, Costs, Budget and Browser.
+//! Every setting is on one of them, and edits wait in a draft for the Save bar under the page
+//! ([`super::bot_edit`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -38,7 +40,6 @@ use crate::ui::popover::Side;
 use crate::ui::progress::Progress;
 use crate::ui::switch::Switch;
 use crate::ui::tabs::{Tabs, TabsVariant};
-use crate::ui::textarea::Textarea;
 
 /// The bot page's tabs, in order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,11 +52,12 @@ pub(in crate::shell) enum BotTab {
     Runs,
     Costs,
     Budget,
+    Browser,
 }
 
 impl BotTab {
-    pub(in crate::shell) const ALL: [Self; 7] =
-        [Self::Profile, Self::Memory, Self::Connectors, Self::Tasks, Self::Runs, Self::Costs, Self::Budget];
+    pub(in crate::shell) const ALL: [Self; 8] =
+        [Self::Profile, Self::Memory, Self::Connectors, Self::Tasks, Self::Runs, Self::Costs, Self::Budget, Self::Browser];
 
     /// Its name on the page; `LOOMFOX_SCREENSHOT_PAGE=worker:<id>:<tab>` takes its first word.
     pub(in crate::shell) fn label(self) -> &'static str {
@@ -67,6 +69,7 @@ impl BotTab {
             Self::Runs => "Runs",
             Self::Costs => "Costs",
             Self::Budget => "Budget",
+            Self::Browser => "Browser",
         }
     }
 }
@@ -80,16 +83,23 @@ pub(in crate::shell) enum TaskFilter {
     All,
 }
 
-/// The bot page's state: its editors, and what it read from disk.
+/// The bot page's state: its draft, and what it read from disk. Its text fields are the
+/// shared editors in `Shell::ws`.
 #[derive(Default)]
 pub(in crate::shell) struct BotPage {
-    /// The bot the editors were filled for, and its company.
+    /// The bot the draft was filled for, and its company.
     pub fox: String,
     pub company: PathBuf,
-    pub soul: Option<Entity<TextInput>>,
-    /// The soul as last read or saved, to tell Saved from edited.
-    pub soul_saved: String,
-    pub monthly: Option<Entity<TextInput>>,
+    /// Its settings as saved, and as the tabs changed them.
+    pub draft: crate::shell::pages::bot_draft::BotDraft,
+    /// Whether it had unsaved changes when last asked, kept while a field is composing.
+    pub was_dirty: Cell<bool>,
+    /// Leaving it with unsaved changes: where to, while Save / Discard / Cancel asks.
+    pub leave: Option<crate::shell::pages::bot_edit::Leave>,
+    /// The tab last drawn, to stay on while leaving asks.
+    pub tab: Cell<BotTab>,
+    /// Profile's portrait picker is open.
+    pub portrait_open: bool,
     pub tasks: TaskFilter,
     /// The connector whose access menu is open.
     pub access_open: Option<String>,
@@ -101,7 +111,7 @@ pub(in crate::shell) struct BotPage {
     pub cost_month_open: bool,
     /// The memory note open for editing on Skills & memories.
     pub note: Option<NoteEdit>,
-    data: RefCell<Option<Rc<BotData>>>,
+    pub(in crate::shell) data: RefCell<Option<Rc<BotData>>>,
 }
 
 /// A memory note being edited: its level, file, place there and text as read, and the editor.
@@ -115,12 +125,10 @@ pub(in crate::shell) struct NoteEdit {
 
 /// What the tabs read from the bot's folder, the company's usage and its activity log. Read
 /// again after a few seconds, or after a change.
-struct BotData {
+pub(in crate::shell) struct BotData {
     fox: String,
     company: PathBuf,
     read: Instant,
-    settings: worker::Settings,
-    model: String,
     /// When SOUL.md last changed.
     soul_edited: Option<u64>,
     /// When it was hired (its `hired` event).
@@ -279,8 +287,6 @@ impl BotData {
             fox: fox.id.clone(),
             company: path.clone(),
             read: Instant::now(),
-            settings: worker::settings(path, &fox.id).unwrap_or_default(),
-            model: worker::model(path, &fox.id),
             soul_edited,
             joined: at(activity::latest(path, verb::HIRED, &fox.id)).or(made),
             done_this_month,
@@ -329,68 +335,22 @@ impl BotData {
 pub(in crate::shell) const ACCESS_LEVELS: [(&str, &str); 3] = [("write", "Read and write"), ("ask", "Ask first"), ("read", "Read only")];
 
 /// One of the bot's rules on Profile's "What {name} may do": its words, whether it holds, and
-/// what its switch writes. Its switch turns it off and back on.
+/// the `[permissions]` switch it is.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell) struct MayDo {
     pub label: String,
     pub note: Option<&'static str>,
     pub on: bool,
-    pub key: RuleKey,
+    pub key: &'static str,
 }
 
-/// What a [`MayDo`]'s switch writes.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::shell) enum RuleKey {
-    /// Gives or takes the connector (by id).
-    Connector(String),
-    /// A `[permissions]` switch.
-    Permission(&'static str),
-    /// The item's "Ask before": off means it asks.
-    AskBefore(&'static str),
-}
-
-/// Turns the bot's rule on or off.
-pub(in crate::shell) fn set_rule(company: &Path, id: &str, key: &RuleKey, on: bool) -> Result<(), String> {
-    match key {
-        RuleKey::Connector(connector) => worker::set_connector(company, id, connector, on),
-        RuleKey::Permission(key) => loomfox_core::fox::set_permission(company, id, key, on),
-        RuleKey::AskBefore(key) => worker::set_ask_before(company, id, key, !on),
-    }
-}
-
-/// The bot's rules: each connector it has, its `[permissions]`, and what it does without asking
-/// (each "Ask before" item it doesn't have).
-pub(in crate::shell) fn may_do(
-    connectors: &[(String, String)],
-    may_propose_foxes: bool,
-    may_publish_without_asking: bool,
-    ask_before: &[String],
-) -> Vec<MayDo> {
-    let mut out: Vec<MayDo> = connectors
-        .iter()
-        .map(|(id, name)| MayDo { label: format!("Use {name}"), note: None, on: true, key: RuleKey::Connector(id.clone()) })
-        .collect();
-    out.push(MayDo {
-        label: "Propose new bots".into(),
-        note: Some("Always needs your approval"),
-        on: may_propose_foxes,
-        key: RuleKey::Permission("may_propose_foxes"),
-    });
-    out.push(MayDo {
-        label: "Publish without asking".into(),
-        note: None,
-        on: may_publish_without_asking,
-        key: RuleKey::Permission("may_publish_without_asking"),
-    });
-    for (key, label) in ASK_BEFORE.iter().filter(|(key, _)| *key != "publish") {
-        out.push(MayDo {
-            label: format!("{label} without asking"),
-            note: None,
-            on: !ask_before.iter().any(|item| item == key),
-            key: RuleKey::AskBefore(key),
-        });
-    }
-    out
+/// The bot's `[permissions]`. What it asks before is on Budget, and the connectors it may use
+/// on Connectors: each setting is on one tab.
+pub(in crate::shell) fn may_do(may_propose_foxes: bool, may_publish_without_asking: bool) -> Vec<MayDo> {
+    vec![
+        MayDo { label: "Propose new bots".into(), note: Some("Always needs your approval"), on: may_propose_foxes, key: "may_propose_foxes" },
+        MayDo { label: "Publish without asking".into(), note: None, on: may_publish_without_asking, key: "may_publish_without_asking" },
+    ]
 }
 
 /// The day of the month (1-based) a bot spending at its pace so far reaches `limit`: None when
@@ -623,6 +583,10 @@ fn choice(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, on: boo
 }
 
 fn link(id: &'static str, label: impl Into<SharedString>) -> Button {
+    link_at(id, label)
+}
+
+fn link_at(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id, label).variant(ButtonVariant::Link).size(ButtonSize::Xs)
 }
 
@@ -631,22 +595,20 @@ fn outline(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Bu
 }
 
 impl Shell {
-    /// Fills the bot page's editors for bot `id` when it isn't the one they hold, and reads its
-    /// data again.
+    /// Fills the bot page's draft and fields for bot `id`, and reads its data again. The bot
+    /// shown keeps its draft (opened again on another tab, or with changes not saved yet).
     pub(in crate::shell) fn open_bot_page(&mut self, id: &str, cx: &mut Context<Self>) {
         self.co.bot.data.replace(None);
         let Some(company) = self.current_company() else { return };
-        if self.co.bot.fox == id && self.co.bot.company == company.path && self.co.bot.soul.is_some() {
+        let same = self.co.bot.fox == id && self.co.bot.company == company.path;
+        let shown = matches!(&self.co.page, Page::Worker(open) if open == id);
+        if same && (shown || self.bot_dirty(cx)) {
             return;
         }
-        let soul = worker::settings(&company.path, id).map(|settings| settings.soul.trim().to_string()).unwrap_or_default();
-        let limit = company.profile(id).and_then(|fox| fox.budget).map(|budget| format!("{:.2}", budget.limit as f64 / 100.0));
         let path = company.path.clone();
-        self.co.bot.company = path;
+        self.co.bot.company = path.clone();
         self.co.bot.fox = id.to_string();
-        self.co.bot.soul_saved = soul.clone();
-        self.co.bot.soul = Some(cx.new(|cx| Textarea::new(cx).multi_line(16).bare().font_size(px(12.5)).placeholder("Who this bot is: temperament, voice, what it cares about.").default_value(soul)));
-        self.co.bot.monthly = Some(cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value(limit.unwrap_or_default())));
+        self.load_bot_draft(&path, id, cx);
         self.co.bot.tasks = TaskFilter::All;
         self.co.bot.access_open = None;
         self.co.bot.notice = None;
@@ -695,9 +657,9 @@ impl Shell {
         data
     }
 
-    /// Writes a change for the open bot, then reads everything again.
-    /// Makes `change` to the bot's files and says how it went; true when it was saved.
-    fn bot_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&Path, &str) -> Result<(), String>) -> bool {
+    /// A one-shot change to the open bot's files (a portrait, a memory, a site added): made at
+    /// once, then the draft follows it and everything is read again. True when it was saved.
+    pub(in crate::shell) fn bot_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&Path, &str) -> Result<(), String>) -> bool {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return false };
         let id = self.co.bot.fox.clone();
         let saved = match change(&company, &id) {
@@ -712,6 +674,7 @@ impl Shell {
                 false
             },
         };
+        self.rebase_bot_draft(cx);
         self.co.bot.data.replace(None);
         self.reload(cx);
         cx.notify();
@@ -719,7 +682,7 @@ impl Shell {
     }
 
     /// Past its hard stop, or still paused by one (from last month, say).
-    fn bot_over_budget(&self) -> bool {
+    pub(in crate::shell) fn bot_over_budget(&self) -> bool {
         let id = &self.co.bot.fox;
         self.current_company().is_some_and(|company| {
             usage::over_budget(&company.path, id) || company.profile(id).and_then(|fox| fox.paused_reason.as_deref()) == Some("budget")
@@ -747,11 +710,12 @@ impl Shell {
             .collect();
         let connectors: Vec<&Connector> = data.connectors.iter().filter(|c| fox.connectors.contains(&c.id)).collect();
         let tab = self.co.worker_tab;
+        self.co.bot.tab.set(tab);
         let selected = BotTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
         let mut tabs = Tabs::new("worker-tabs", selected).variant(TabsVariant::Line);
         for each in BotTab::ALL {
             let count = match each {
-                BotTab::Connectors => Some(connectors.len()),
+                BotTab::Connectors => Some(self.co.bot.draft.edit.connectors.len()),
                 BotTab::Tasks => Some(tasks.len()),
                 BotTab::Runs => Some(data.runs.len()),
                 _ => None,
@@ -767,15 +731,16 @@ impl Shell {
             cx.notify();
         }));
         let body = match tab {
-            BotTab::Profile => self.bot_profile(company, fox, &data, &connectors, theme, window, cx),
+            BotTab::Profile => self.bot_profile(company, fox, &data, theme, window, cx),
             BotTab::Memory => self.bot_memory(company, fox, &data, theme, cx),
             BotTab::Connectors => self.bot_connectors(fox, &data, now, theme, cx),
             BotTab::Tasks => self.bot_tasks(company, fox, &data, &tasks, now, theme, cx),
             BotTab::Runs => self.bot_runs(company, &data, now, theme, cx),
             BotTab::Costs => self.bot_costs(company, fox, &data, now, theme, cx),
             BotTab::Budget => self.bot_budget(company, fox, &data, now, theme, cx),
+            BotTab::Browser => self.bot_browser_tab(fox, theme, cx),
         };
-        page_scroll(
+        let page = page_scroll(
             "worker-scroll",
             div()
                 .flex()
@@ -789,7 +754,16 @@ impl Shell {
                     this.child(div().text_xs().text_color(theme.muted_foreground).child(notice))
                 })
                 .child(body),
-        )
+        );
+        // The Save bar stays under the page, whatever is scrolled.
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(page)
+            .children(self.bot_save_bar(theme, cx))
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -887,34 +861,12 @@ impl Shell {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn bot_profile(
-        &self,
-        company: &CompanyView,
-        fox: &FoxView,
-        data: &BotData,
-        connectors: &[&Connector],
-        theme: &Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Profile: soul.md and the instructions at the left; at the right who it is, the agent
+    /// it runs, what it may do, and Pause or remove. No skills here: they are on Skills &
+    /// memories.
+    fn bot_profile(&self, company: &CompanyView, fox: &FoxView, data: &BotData, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let folder = fox.path.strip_prefix(&company.path).map(|p| format!("{}/", p.display())).unwrap_or_else(|_| crate::shell::display_path(&fox.path));
         let soul_path = format!("{folder}SOUL.md");
-        let edited = self.co.bot.soul.as_ref().is_some_and(|input| input.read(cx).text().trim() != self.co.bot.soul_saved.trim());
-        let state: AnyElement = if edited {
-            probed(
-                "worker-soul-save",
-                Button::new("worker-soul-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
-                    let Some(text) = this.co.bot.soul.as_ref().map(|input| input.read(cx).text().to_string()) else { return };
-                    let trimmed = text.trim().to_string();
-                    if this.bot_save("the soul", cx, move |co, id| worker::set_soul(co, id, &text)) {
-                        this.co.bot.soul_saved = trimmed;
-                    }
-                })),
-            )
-        } else {
-            div().text_xs().text_color(theme.muted_foreground).child("Saved").into_any_element()
-        };
         let edited_on = data.soul_edited.map(|secs| format!(" · edited {}", short_date(&loomfox_core::time::local(secs).date)));
         let soul = boxed(
             div()
@@ -924,75 +876,32 @@ impl Shell {
                 .min_w_0()
                 .child(div().text_sm().font_family("Menlo").font_weight(FontWeight::SEMIBOLD).child("soul.md"))
                 .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("{soul_path}{}", edited_on.unwrap_or_default()))),
-            Some(state),
+            Some(self.soul_state(theme, cx)),
             self.soul_editor(window, theme, cx),
             theme,
         );
-        let id = fox.id.clone();
-        let agent = if fox.agent.is_empty() { "Default".to_string() } else { self.agent_label(&fox.agent) };
-        // "Claude Code · Opus 5.5", the model muted as on the board.
-        let agent = div()
-            .flex()
-            .flex_wrap()
-            .gap_x_1()
-            .child(agent)
-            .when(!data.model.is_empty(), |this| this.child(div().text_color(theme.muted_foreground).child(format!("· {}", model_name(&data.model)))))
-            .into_any_element();
-        let identity_row = |label: &'static str, value: AnyElement| {
-            div()
-                .flex()
-                .items_start()
-                .gap_3()
-                .px_4()
-                .py_1p5()
-                .text_sm()
-                .child(div().w(px(96.0)).flex_none().text_color(theme.muted_foreground).child(label))
-                .child(div().flex_1().min_w_0().child(value))
-                .into_any_element()
-        };
         let text = |text: String| div().child(text).into_any_element();
-        let manager = company.profile(&fox.reports_to);
-        let reports = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(manager.map(|m| fox_badge(&m.name, m.portrait.as_ref(), 18.0)))
-            .child(manager_name(company, fox))
-            .into_any_element();
-        let mut identity = vec![
-            identity_row("Role", text(fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "No role".into()))),
-            identity_row("Reports to", reports),
-            identity_row("Agent", agent),
-        ];
+        let mut facts = Vec::new();
         if let Some(joined) = data.joined {
-            identity.push(identity_row("Joined", text(short_date(&loomfox_core::time::local(joined).date))));
+            facts.push(("Joined", text(short_date(&loomfox_core::time::local(joined).date))));
         }
-        identity.push(identity_row(
-            "This month",
-            text(month_line(data.done_this_month, data.first_time_this_month)),
-        ));
-        identity.push(identity_row("Folder", mono_text(folder, theme).into_any_element()));
-        let identity = boxed(
-            titled("Identity", None, theme),
-            Some(probed(
-                "worker-portrait",
-                link("worker-portrait", "Change portrait").on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_worker_settings(id.clone(), window, cx)
-                })),
-            )),
-            div().py_2().flex().flex_col().children(identity),
-            theme,
-        );
-        let named: Vec<(String, String)> = connectors.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
-        let rules = may_do(&named, fox.may_propose_foxes, fox.may_publish_without_asking, &data.settings.ask_before);
+        facts.push(("This month", text(month_line(data.done_this_month, data.first_time_this_month))));
+        facts.push(("Folder", mono_text(folder.clone(), theme).into_any_element()));
+        let identity = self.bot_identity(company, fox, facts, theme, cx);
+        let edit = &self.co.bot.draft.edit;
+        let rules = may_do(edit.may_propose_foxes, edit.may_publish_without_asking);
         let rule_rows: Vec<AnyElement> = rules
             .into_iter()
             .enumerate()
             .map(|(ix, rule)| {
-                let key = rule.key.clone();
+                let key = rule.key;
                 let switch = Switch::new(("worker-may", ix), rule.on).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
-                    let (key, on) = (key.clone(), *on);
-                    this.bot_save("what it may do", cx, move |co, id| set_rule(co, id, &key, on));
+                    let edit = &mut this.co.bot.draft.edit;
+                    match key {
+                        "may_propose_foxes" => edit.may_propose_foxes = *on,
+                        _ => edit.may_publish_without_asking = *on,
+                    }
+                    cx.notify();
                 }));
                 div()
                     .flex()
@@ -1014,13 +923,23 @@ impl Shell {
             })
             .collect();
         let may = boxed(titled(format!("What {} may do", fox.name), None, theme), None, rows(rule_rows, theme), theme);
-        columns(soul, div().flex().flex_col().gap_4().child(identity).child(may))
+        columns(
+            div().flex().flex_col().gap_4().child(soul).child(self.bot_instructions(&folder, theme)),
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(identity)
+                .child(self.bot_agent(theme, cx))
+                .child(may)
+                .child(self.bot_remove(fox, theme, cx)),
+        )
     }
 
     /// soul.md as a line-numbered markdown file: headings drawn in the brand's colour while it is
     /// read, the plain text field (in the same monospace lines) once clicked.
     fn soul_editor(&self, window: &mut Window, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(input) = self.co.bot.soul.clone() else { return div().into_any_element() };
+        let input = self.ws.soul.clone();
         let (text, focused) = {
             let field = input.read(cx);
             (field.text().to_string(), field.is_focused(window))
@@ -1120,12 +1039,18 @@ impl Shell {
                 )
             })
             .collect();
-        let open: Option<AnyElement> = own.filter(|file| file.is_file()).map(|file| {
+        let open_file = own.clone().filter(|file| file.is_file()).map(|file| {
             probed(
                 "worker-memory-open",
                 outline("worker-memory-open", "Open file").on_click(move |_, _, cx| cx.open_with_system(&file)),
             )
         });
+        let dir = fox.path.join("memories");
+        let open_folder = dir.is_dir().then(|| {
+            probed("worker-memory-folder", outline("worker-memory-folder", "Open folder").on_click(move |_, _, cx| cx.reveal_path(&dir)))
+        });
+        let open: Option<AnyElement> = (open_file.is_some() || open_folder.is_some())
+            .then(|| div().flex().gap_2().children(open_folder).children(open_file).into_any_element());
         let sheet_id = fox.id.clone();
         let memory = boxed(
             div()
@@ -1137,7 +1062,7 @@ impl Shell {
                 .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("{folder}/memories/MEMORY.md"))),
             open,
             if notes.is_empty() {
-                div().p_4().child(quiet("No memories yet. Its runs add them, or add one from Skills & memories in Settings.", theme))
+                div().p_4().child(quiet("No memories yet. Its runs add them.", theme))
             } else {
                 rows(notes, theme)
             },
@@ -1175,25 +1100,46 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
+        let draft = &self.co.bot.draft;
         let skill_rows: Vec<AnyElement> = data
             .skills
             .iter()
-            .map(|(name, level, source, how)| {
+            .enumerate()
+            .map(|(ix, (name, level, source, how))| {
                 let from = match level {
                     Level::Fox => fox.name.clone(),
                     Level::Company => company.name.clone(),
                     Level::Globe => "Your globe".to_string(),
                 };
+                // Its own skills can be taken off it (on Save); the company's and the globe's
+                // reach every bot there.
+                let own = *level == Level::Fox && draft.saved.skills.contains(name);
+                let removing = own && !draft.edit.skills.contains(name);
+                let toggle = own.then(|| {
+                    let name = name.clone();
+                    probed(
+                        format!("worker-skill-remove-{ix}"),
+                        link_at(("worker-skill-remove", ix), if removing { "Keep" } else { "Remove" }).on_click(cx.listener(move |this, _, _, cx| {
+                            let skills = &mut this.co.bot.draft.edit.skills;
+                            if !skills.remove(&name) {
+                                skills.insert(name.clone());
+                            }
+                            cx.notify();
+                        })),
+                    )
+                });
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
                     .px_4()
                     .h(px(40.0))
+                    .when(removing, |this| this.opacity(0.5))
                     .child(div().flex_1().min_w_0().text_xs().font_family("Menlo").truncate().child(name.clone()))
                     .child(cell(130.0).flex().items_center().gap_2().text_sm().child(dot(level_color(*level, theme))).child(div().truncate().child(from)))
-                    .child(cell(90.0).text_xs().text_color(theme.muted_foreground).truncate().child(source.clone()))
+                    .child(cell(90.0).text_xs().text_color(theme.muted_foreground).truncate().child(if removing { "Removed on save".to_string() } else { source.clone() }))
                     .child(cell(64.0).text_xs().text_color(theme.muted_foreground).truncate().child(*how))
+                    .child(cell(56.0).flex().justify_end().children(toggle))
                     .into_any_element()
             })
             .collect();
@@ -1209,7 +1155,7 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0)), ("", Some(64.0))], &[], theme))
+                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0)), ("", Some(64.0)), (" ", Some(56.0))], &[], theme))
                 .child(if skill_rows.is_empty() { div().p_4().child(quiet("No skills yet.", theme)) } else { rows(skill_rows, theme) }),
             theme,
         );
@@ -1276,7 +1222,8 @@ impl Shell {
 
     fn bot_connectors(&self, fox: &FoxView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let used = data.connector_use(now);
-        let (have, missing): (Vec<&Connector>, Vec<&Connector>) = data.connectors.iter().partition(|c| fox.connectors.contains(&c.id));
+        let draft = &self.co.bot.draft.edit;
+        let (have, missing): (Vec<&Connector>, Vec<&Connector>) = data.connectors.iter().partition(|c| draft.connectors.contains(&c.id));
         let what_for = |connector: &Connector| {
             let about = worker::entry(&connector.catalog).map(|entry| entry.description.clone()).unwrap_or_default();
             match (about.is_empty(), connector.asks_before_writes) {
@@ -1290,7 +1237,7 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(ix, connector)| {
-                let level = worker::access_level(data.settings.access.get(&connector.id).map(String::as_str));
+                let level = draft.access_of(&connector.id);
                 let open = self.co.bot.access_open.as_deref() == Some(connector.id.as_str());
                 let trigger = div()
                     .id(("worker-access", ix))
@@ -1323,14 +1270,19 @@ impl Shell {
                     let id = id.clone();
                     menu = menu.item(MenuItem::new(label).checked(level == key).on_select(cx.listener(move |this, _, _, cx| {
                         this.co.bot.access_open = None;
-                        let id = id.clone();
-                        this.bot_save("the access", cx, move |co, worker| worker::set_access_level(co, worker, &id, key));
+                        let access = &mut this.co.bot.draft.edit.access;
+                        if key == "write" {
+                            access.remove(&id);
+                        } else {
+                            access.insert(id.clone(), key);
+                        }
+                        cx.notify();
                     })));
                 }
                 menu = menu.item(MenuItem::new("Remove access").on_select(cx.listener(move |this, _, _, cx| {
                     this.co.bot.access_open = None;
-                    let id = id.clone();
-                    this.bot_save("the connectors", cx, move |co, worker| worker::set_connector(co, worker, &id, false));
+                    this.co.bot.draft.edit.connectors.remove(&id);
+                    cx.notify();
                 })));
                 div()
                     .flex()
@@ -1387,8 +1339,8 @@ impl Shell {
                     .child(probed(
                         format!("worker-give-{ix}"),
                         outline(("worker-give", ix), "Give access").on_click(cx.listener(move |this, _, _, cx| {
-                            let id = id.clone();
-                            this.bot_save("the connectors", cx, move |co, worker| worker::set_connector(co, worker, &id, true));
+                            this.co.bot.draft.edit.connectors.insert(id.clone());
+                            cx.notify();
                         })),
                     ))
                     .into_any_element()
@@ -1419,12 +1371,40 @@ impl Shell {
             },
             theme,
         );
+        // A custom MCP server of your own: added to the company and given to this bot at once.
+        let custom: AnyElement = if self.ws.adding {
+            div()
+                .p_4()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(160.0)).child(probed("worker-mcp-name", self.ws.mcp_name.clone())))
+                .child(div().flex_1().min_w_0().child(probed("worker-mcp-target", self.ws.mcp_target.clone())))
+                .child(probed(
+                    "worker-mcp-save",
+                    Button::new("worker-mcp-save", "Add").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.ws_add_mcp(cx))),
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .p_4()
+                .child(probed(
+                    "worker-mcp-custom",
+                    outline("worker-mcp-custom", "Add a custom MCP server…").on_click(cx.listener(|this, _, window, cx| {
+                        this.ws.adding = true;
+                        window.focus(&this.ws.mcp_name.focus_handle(cx), cx);
+                        cx.notify();
+                    })),
+                ))
+                .into_any_element()
+        };
         let left = div()
             .flex()
             .flex_col()
             .gap_4()
             .child(can_use)
-            .when(!rows_missing.is_empty(), |this| this.child(boxed(titled("No access", None, theme), None, rows(rows_missing, theme), theme)));
+            .when(!rows_missing.is_empty(), |this| this.child(boxed(titled("No access", None, theme), None, rows(rows_missing, theme), theme)))
+            .child(boxed(titled("Your own server", Some("Started with each of its sessions".into()), theme), None, custom, theme));
         // The latest calls it made through them, from its runs' transcripts.
         let recent: Vec<AnyElement> = used
             .recent
@@ -2252,32 +2232,32 @@ impl Shell {
         let raise_id = fox.id.clone();
         let monthly = line()
             .child(label("Monthly limit"))
-            .child(
-                div()
-                    .w(px(120.0))
-                    .flex_none()
-                    .children(self.co.bot.monthly.clone().map(|input| probed("worker-monthly", input))),
-            )
+            .child(div().w(px(120.0)).flex_none().child(probed("worker-monthly", self.ws.monthly.clone())))
             .child(div().text_xs().text_color(theme.muted_foreground).child("USD"))
             .children(raise.map(|raise| {
+                // Raises and resumes at once, as on Needs you.
                 probed(
                     "worker-raise",
-                    link("worker-raise", format!("Raise to {}", dollars(raise))).on_click(cx.listener(move |this, _, window, cx| {
+                    link("worker-raise", format!("Raise to {}", dollars(raise))).on_click(cx.listener(move |this, _, _, cx| {
                         this.raise_and_resume(&raise_id, raise, cx);
-                        if let Some(input) = this.co.bot.monthly.clone() {
-                            input.update(cx, |input, cx| input.set_text(format!("{raise:.2}"), window, cx));
-                        }
                         this.co.bot.data.replace(None);
+                        this.rebase_bot_draft(cx);
                     })),
                 )
             }));
-        let mut limits = vec![monthly.into_any_element()];
-        if let Some(budget) = fox.budget {
+        let per_task = line()
+            .child(label("Per task limit"))
+            .child(div().w(px(120.0)).flex_none().child(probed("worker-per-task", self.ws.per_task.clone())))
+            .child(div().text_xs().text_color(theme.muted_foreground).child("USD"));
+        let edit = &self.co.bot.draft.edit;
+        let mut limits = vec![monthly.into_any_element(), per_task.into_any_element()];
+        if let (Some(soft_pct), Some(on_limit_now)) = (edit.alert, edit.on_limit) {
             let alert = line().child(label("Alert me at")).child(div().flex().flex_wrap().gap_2().children([50u64, 60, 70, 80, 90, 100].into_iter().map(|pct| {
                 probed(
                     format!("worker-alert-{pct}"),
-                    choice(("worker-alert", pct as usize), format!("{pct}%"), budget.soft_pct == pct, theme).on_click(cx.listener(move |this, _, _, cx| {
-                        this.bot_save("the alert", cx, move |co, id| loomfox_core::fox::set_budget_alert(co, id, pct));
+                    choice(("worker-alert", pct as usize), format!("{pct}%"), soft_pct == pct, theme).on_click(cx.listener(move |this, _, _, cx| {
+                        this.co.bot.draft.edit.alert = Some(pct);
+                        cx.notify();
                     })),
                 )
             })));
@@ -2292,15 +2272,9 @@ impl Shell {
                     let key = on_limit.key();
                     probed(
                         format!("worker-stop-{key}"),
-                        choice(("worker-stop", on_limit as usize), words, budget.on_limit == on_limit, theme).on_click(cx.listener(move |this, _, _, cx| {
-                            if on_limit == OnLimit::KeepGoing && this.bot_over_budget() {
-                                // Keep going ends the stop the budget made.
-                                let id = this.co.bot.fox.clone();
-                                this.change_budget_and_resume(&id, String::new(), cx, move |co, id| loomfox_core::fox::set_on_limit(co, id, on_limit));
-                                this.co.bot.data.replace(None);
-                            } else {
-                                this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_on_limit(co, id, on_limit));
-                            }
+                        choice(("worker-stop", on_limit as usize), words, on_limit_now == on_limit, theme).on_click(cx.listener(move |this, _, _, cx| {
+                            this.co.bot.draft.edit.on_limit = Some(on_limit);
+                            cx.notify();
                         })),
                     )
                 }),
@@ -2308,27 +2282,25 @@ impl Shell {
             limits.push(alert.into_any_element());
             limits.push(stop.into_any_element());
         }
-        let save = probed(
-            "worker-budget-save",
-            chalk_button("worker-budget-save", "Save", cx.listener(|this, _, _, cx| {
-                let Some(text) = this.co.bot.monthly.as_ref().map(|input| input.read(cx).text().trim().trim_start_matches('$').to_string()) else { return };
-                match text.parse::<f64>() {
-                    Ok(usd) if this.bot_over_budget() => {
-                        let id = this.co.bot.fox.clone();
-                        this.raise_and_resume(&id, usd, cx);
-                        this.co.bot.data.replace(None);
-                    },
-                    Ok(usd) => {
-                        this.bot_save("the monthly limit", cx, move |co, id| loomfox_core::fox::set_monthly_budget(co, id, usd));
-                    },
-                    Err(_) => {
-                        this.co.error = Some("A budget is a number of dollars above 0.".into());
-                        cx.notify();
-                    },
-                }
-            })),
-        );
-        let limits = boxed(titled("Limits", None, theme), Some(save), div().py_1().child(rows(limits, theme)), theme);
+        let limits = boxed(titled("Limits", None, theme), None, div().py_1().child(rows(limits, theme)), theme);
+        // What it asks you before doing, in Needs you.
+        let asks = div()
+            .p_4()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("worker-ask-", &bounds))
+            .children(ASK_BEFORE.iter().enumerate().map(|(ix, (key, words))| {
+                let on = edit.ask_before.contains(*key);
+                pill_chip(("worker-ask", ix), *words, on, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    let asks = &mut this.co.bot.draft.edit.ask_before;
+                    if !asks.remove(*key) {
+                        asks.insert(key.to_string());
+                    }
+                    cx.notify();
+                }))
+            }));
+        let approvals = boxed(titled("Asks you before", Some("in Needs you".into()), theme), None, asks, theme);
         let mut right = div().flex().flex_col().gap_4();
         if let Some(company_budget) = &company.home.budget {
             let total = company.home.spend;
@@ -2393,7 +2365,7 @@ impl Shell {
         if !past.is_empty() {
             right = right.child(boxed(titled("Past months", None, theme), None, rows(past, theme), theme));
         }
-        columns(div().flex().flex_col().gap_4().child(summary).child(limits), right)
+        columns(div().flex().flex_col().gap_4().child(summary).child(limits).child(approvals), right)
     }
 }
 
@@ -2540,51 +2512,39 @@ mod tests {
     }
 
     #[test]
-    fn what_a_bot_may_do_lists_only_its_rules() {
-        let connectors = vec![("higgsfield".to_string(), "Higgsfield".to_string())];
-        let rules = may_do(&connectors, false, false, &["merge".to_string(), "hire".to_string(), "spend".to_string(), "email".to_string()]);
+    fn what_a_bot_may_do_lists_only_its_permissions() {
+        // Connectors are on Connectors and what it asks before on Budget: one tab each.
+        let rules = may_do(false, false);
         let labels: Vec<(&str, bool)> = rules.iter().map(|rule| (rule.label.as_str(), rule.on)).collect();
-        assert_eq!(
-            labels,
-            [
-                ("Use Higgsfield", true),
-                ("Propose new bots", false),
-                ("Publish without asking", false),
-                ("Merging into its base branch without asking", false),
-                ("Hiring without asking", false),
-                ("Spending past a limit without asking", false),
-                ("Sending email without asking", false),
-            ]
-        );
-        // Each switch writes the connector, a permission or an "Ask before".
-        assert_eq!(rules[0].key, RuleKey::Connector("higgsfield".into()));
-        assert_eq!(rules[1].key, RuleKey::Permission("may_propose_foxes"));
-        assert_eq!(rules[3].key, RuleKey::AskBefore("merge"));
-        let open = may_do(&[], true, true, &[]);
-        assert!(open.iter().all(|rule| rule.on));
-        assert!(!open.iter().any(|rule| rule.label.starts_with("Use ")));
+        assert_eq!(labels, [("Propose new bots", false), ("Publish without asking", false)]);
+        assert_eq!(rules[0].key, "may_propose_foxes");
+        assert_eq!(rules[1].key, "may_publish_without_asking");
+        assert!(may_do(true, true).iter().all(|rule| rule.on));
     }
 
     #[test]
     fn a_rule_switched_off_switches_back_on() {
+        use crate::shell::pages::bot_draft::{Values, apply};
         let tmp = tempfile::tempdir().unwrap();
         let company = tmp.path();
         std::fs::create_dir_all(company.join("foxes/wren")).unwrap();
         std::fs::write(company.join("foxes/wren/fox.toml"), "name = \"Wren\"\n").unwrap();
         let read = || {
-            let fox = loomfox_core::Company { id: "co".into(), name: "Co".into(), path: company.to_path_buf() }
-                .foxes()
-                .into_iter()
-                .find(|fox| fox.id == "wren")
-                .unwrap();
-            let asks = worker::settings(company, "wren").unwrap().ask_before;
-            (fox.may_propose_foxes, fox.may_publish_without_asking, asks)
+            let values = Values::read(company, "wren").unwrap();
+            (values.may_propose_foxes, values.may_publish_without_asking, values.ask_before.into_iter().collect::<Vec<_>>())
         };
         assert_eq!(read(), (true, false, Vec::<String>::new()));
         for on in [false, true] {
-            set_rule(company, "wren", &RuleKey::Permission("may_propose_foxes"), on).unwrap();
-            set_rule(company, "wren", &RuleKey::Permission("may_publish_without_asking"), !on).unwrap();
-            set_rule(company, "wren", &RuleKey::AskBefore("merge"), on).unwrap();
+            let saved = Values::read(company, "wren").unwrap();
+            let mut edit = saved.clone();
+            edit.may_propose_foxes = on;
+            edit.may_publish_without_asking = !on;
+            if on {
+                edit.ask_before.remove("merge");
+            } else {
+                edit.ask_before.insert("merge".to_string());
+            }
+            apply(company, "wren", &saved, &edit, true).unwrap();
             let asks = if on { Vec::new() } else { vec!["merge".to_string()] };
             assert_eq!(read(), (on, !on, asks), "switched {}", if on { "back on" } else { "off" });
         }

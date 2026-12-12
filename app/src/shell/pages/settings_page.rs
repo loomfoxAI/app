@@ -33,8 +33,6 @@ pub(in crate::shell) enum SettingsSection {
     Setup,
     /// A project, by its index in the company.
     Project(usize),
-    /// The worker in `ws.worker`.
-    Worker,
     /// Hire a worker.
     Hire,
     You,
@@ -59,11 +57,8 @@ impl Shell {
 
     /// Opens Settings at `section`.
     pub(in crate::shell) fn open_settings_section(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
-        // Instructions save when they lose focus; leaving the page counts too.
-        self.ws_save_field("instructions", cx);
         self.ws.page = match section {
-            SettingsSection::Worker
-            | SettingsSection::Globes
+            SettingsSection::Globes
             | SettingsSection::Hire
             | SettingsSection::You
             | SettingsSection::Connectors
@@ -117,7 +112,6 @@ impl Shell {
                 self.projects.setup_error = None;
                 self.review_project_setup(ix);
             },
-            SettingsSection::Worker => self.load_worker_settings(window, cx),
             SettingsSection::Storage => self.refresh_storage(cx),
             SettingsSection::Globes => self.open_globe_settings(cx),
             SettingsSection::You => self.load_you_settings(),
@@ -132,7 +126,6 @@ impl Shell {
 
     /// Back to the app from Settings.
     pub(in crate::shell) fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.ws_save_field("instructions", cx);
         self.ws.page = None;
         self.new_fox.open = false;
         self.hire.run += 1;
@@ -177,7 +170,6 @@ impl Shell {
                 theme,
             ),
             SettingsSection::Project(ix) => self.project_page(ix, theme, cx),
-            SettingsSection::Worker => self.worker_settings_page(theme, cx),
             SettingsSection::Hire => self.page_frame(
                 "Hire a bot",
                 self.current_company().map(|company| {
@@ -189,7 +181,7 @@ impl Shell {
             SettingsSection::You => self.page_frame("You", None, self.you_page(theme, cx), theme),
             SettingsSection::Connectors => self.page_frame(
                 "Connectors",
-                Some("MCP servers your bots can be given, for this company. Turn them on per bot in its settings.".into()),
+                Some("MCP servers your bots can be given, for this company. Give them to a bot on its Connectors tab.".into()),
                 self.connectors_page(theme, cx),
                 theme,
             ),
@@ -207,7 +199,7 @@ impl Shell {
             ),
             SettingsSection::Library => self.page_frame(
                 "Skills library",
-                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to bots in their settings.".into()),
+                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to a bot on its Skills & memories tab.".into()),
                 self.library_page(theme, cx),
                 theme,
             ),
@@ -422,9 +414,9 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Library, window, cx))),
             ));
         }
-        // Workers: you, each worker with its role, and Hire.
+        // You, and Hire. Each bot has its settings on its own page.
         let mut workers: Vec<AnyElement> = Vec::new();
-        if let Some(company) = self.company_view() {
+        if self.company_view().is_some() {
             if shown(&["you", "profile"]) {
                 workers.push(probed(
                     "settings-you",
@@ -436,23 +428,6 @@ impl Shell {
                         Some("profile"),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::You, window, cx))),
-                ));
-            }
-            for (ix, fox) in company.profiles.iter().enumerate().filter(|(_, fox)| !fox.pending) {
-                if !shown(&[fox.name.as_str(), fox.role.as_deref().unwrap_or_default(), "bot", "worker"]) {
-                    continue;
-                }
-                let id = fox.id.clone();
-                workers.push(probed(
-                    format!("settings-worker-{ix}"),
-                    nav_row(
-                        SharedString::from(format!("settings-worker-{ix}")),
-                        section == SettingsSection::Worker && self.ws.worker == fox.id,
-                        crate::shell::molecules::foxes::fox_badge(&fox.name, fox.portrait.as_ref(), 18.0),
-                        fox.name.clone(),
-                        fox.role.as_deref(),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_worker_settings(id.clone(), window, cx))),
                 ));
             }
             if shown(&["hire", "new bot"]) {

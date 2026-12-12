@@ -606,6 +606,7 @@ impl Shell {
             .child(self.changes_dialog(theme, cx))
             .child(self.answer_dialog(theme, cx))
             .child(self.org_dialogs(theme, cx))
+            .child(self.bot_leave_dialog(theme, cx))
             .child(self.profile_dialog(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .child(self.new_channel_dialog(theme, cx))
@@ -617,6 +618,12 @@ impl Shell {
     }
 
     pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        // The tab asked for goes with the page; the bot shown keeps its own while it asks.
+        let tab = self.co.worker_tab;
+        if self.bot_blocks(crate::shell::pages::bot_edit::Leave::Page(page.clone(), tab), cx) {
+            self.co.worker_tab = self.co.bot.tab.get();
+            return;
+        }
         if let Page::Approval(n) = page {
             self.load_review(n, cx);
         }
@@ -1173,14 +1180,7 @@ impl Shell {
                 self.reload(cx);
                 cx.notify();
             },
-            NeedAction::Settle(worker) => {
-                if self.mode == CODE_MODE {
-                    self.open_worker_settings(worker, window, cx);
-                } else {
-                    self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Memory;
-                    self.go(Page::Worker(worker), cx);
-                }
-            },
+            NeedAction::Settle(worker) => self.open_bot(&worker, crate::shell::pages::bot_page::BotTab::Memory, window, cx),
             NeedAction::Review(run) => {
                 if let Some(key) = run.task_key.clone() {
                     self.open_task_page(&run.project, &key, window, cx);

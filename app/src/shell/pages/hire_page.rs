@@ -1056,7 +1056,7 @@ impl Shell {
     }
 }
 
-/// "Use my Claude Code setup" with what off means under it; for the Hire page and Worker settings.
+/// "Use my Claude Code setup" with what off means under it; for the Hire page and the bot page.
 pub(in crate::shell) fn user_setup_toggle(
     probe: &'static str,
     on: bool,

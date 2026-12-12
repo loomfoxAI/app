@@ -387,7 +387,7 @@ impl Shell {
             .hover(|style| style.bg(rgb(0x1a1a1d)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.budgets.open = false;
-                this.open_worker_settings(id.clone(), window, cx)
+                this.open_bot(&id, crate::shell::pages::bot_page::BotTab::Budget, window, cx)
             }))
             .child(face)
             .child(
