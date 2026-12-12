@@ -151,11 +151,41 @@ pub fn has_task_since(company: &Path, verb: &str, task: &str, since: &str) -> bo
         .any(|event| event.verb == verb && event.task.as_deref() == Some(task))
 }
 
+/// When each task (by id) last moved status (to do, started, review, done, discarded), in Unix
+/// seconds: a session that was over before then no longer speaks for it.
+pub fn status_moves(company: &Path) -> std::collections::HashMap<String, u64> {
+    const MOVES: [&str; 5] = [verb::TODO, verb::STARTED, verb::REVIEW, verb::DONE, verb::DISCARDED];
+    let mut moves = std::collections::HashMap::new();
+    let text = crate::read_regular(&file(company)).unwrap_or_default();
+    for event in text.lines().filter_map(|line| serde_json::from_str::<Event>(line).ok()) {
+        let (Some(task), Some(at)) = (event.task, time::parse_rfc3339(&event.ts)) else { continue };
+        if MOVES.contains(&event.verb.as_str()) {
+            let slot = moves.entry(task).or_insert(at);
+            *slot = (*slot).max(at);
+        }
+    }
+    moves
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn status_moves_keep_each_tasks_latest_move_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |ts: &str, verb: &str, task: &str| Event { ts: ts.into(), ..Event::new(verb).task(Some(task.into()), "T") };
+        append(dir.path(), &at("2026-12-09T15:00:00Z", verb::STARTED, "KTS-7"));
+        append(dir.path(), &at("2026-12-09T18:40:00Z", verb::REVIEW, "KTS-7"));
+        append(dir.path(), &at("2026-12-10T09:00:00Z", verb::ASKED, "KTS-7"));
+        append(dir.path(), &at("2026-12-09T10:00:00Z", verb::TODO, "KTS-8"));
+        let moves = status_moves(dir.path());
+        assert_eq!(moves.get("KTS-7"), time::parse_rfc3339("2026-12-09T18:40:00Z").as_ref());
+        assert_eq!(moves.get("KTS-8"), time::parse_rfc3339("2026-12-09T10:00:00Z").as_ref());
+        assert_eq!(moves.len(), 2);
+    }
 
     #[test]
     fn events_append_and_read_back_newest_first() {

@@ -345,6 +345,12 @@ fn files_line(files: &[(String, usize, usize)]) -> String {
     format!("{} · +{added} −{removed}", crate::shell::templates::companies::plural(files.len(), "file changed", "files changed"))
 }
 
+/// The Properties status picker's move: to `status` as it stands, from any status (Done
+/// included), logged with that status's verb.
+pub(in crate::shell) fn move_to(project: &loomfox_core::Project, task: &Task, status: TaskStatus) -> Result<Task, String> {
+    task::set_status(project, task, status)
+}
+
 /// Approve: the task moves to Done as it stands, which logs "done" as `loomfox task move <task>
 /// done` does. Nothing is merged or removed (Code's Merge does that).
 pub(in crate::shell) fn approve(project: &loomfox_core::Project, task: &Task) -> Result<Task, String> {
@@ -1610,7 +1616,10 @@ impl Shell {
                 continue;
             }
             let words = match event.verb.as_str() {
+                // A move you made says so; it isn't the bot starting or sending it.
+                verb::STARTED if event.by == GOD => "You moved this to In progress".to_string(),
                 verb::STARTED => format!("{} started this", event.fox.as_deref().map(name_of).unwrap_or_else(|| name_of(&event.by))),
+                verb::REVIEW if event.by == GOD => "You moved this to In review".to_string(),
                 verb::REVIEW => "Sent for your review".to_string(),
                 verb::DONE => "Done".to_string(),
                 verb::TODO => "Moved back to To do".to_string(),
@@ -2327,7 +2336,7 @@ impl Shell {
         for (label, status) in [("To do", TaskStatus::Todo), ("In progress", TaskStatus::Doing), ("In review", TaskStatus::Review), ("Done", TaskStatus::Done)] {
             status_menu = status_menu.item(MenuItem::new(label).checked(task.status == status).on_select(cx.listener(move |this, _, _, cx| {
                 this.tp.status_menu = false;
-                this.change_task(cx, move |project, task| task::set_status(project, task, status));
+                this.change_task(cx, move |project, task| move_to(project, task, status));
             })));
         }
         status_menu = status_menu.separator();
@@ -3544,6 +3553,129 @@ mod tests {
         let files = [("a.md".to_string(), 30, 2), ("b.md".to_string(), 10, 0)];
         assert_eq!(files_line(&files), "2 files changed · +40 −2");
         assert_eq!(files_line(&files[..1]), "1 file changed · +30 −2");
+    }
+
+    /// A Loomfox folder with one company, one bot (Wren) and a folder project with one task
+    /// for Wren: (dir, root, company, project, task).
+    fn flow_root() -> (tempfile::TempDir, PathBuf, PathBuf, loomfox_core::Project, Task) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let folder = company.join("projects/weekly-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(company.join("foxes/wren/memories")).unwrap();
+        std::fs::write(root.join("globes/demo/globe.toml"), "name = \"demo\"\n").unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Kitsune Studio\"\n").unwrap();
+        std::fs::write(company.join("foxes/wren/fox.toml"), "name = \"Wren\"\nrole = \"designer\"\nreports_to = \"GOD\"\nmodel = \"\"\n").unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"weekly-video\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(folder);
+        let made = task::create(&project, &NewTask { title: "Lower-thirds".into(), fox: Some("wren".into()), ..NewTask::default() }).unwrap();
+        (dir, root, company, project, made)
+    }
+
+    /// What the app loads next, as the task page reads it: the status on disk and the badge's
+    /// state (from the company's rows and runs, as `shown_state` gives it).
+    fn page_shows(root: &std::path::Path, key: &str) -> (TaskStatus, TaskState) {
+        let companies = crate::data::load_globe(Some(root.to_path_buf()), None);
+        let company = &companies[0];
+        let row = company.task_rows().find(|row| row.task.as_ref().is_some_and(|task| task.key == key)).expect("the task's row");
+        let info = row.task.as_ref().unwrap();
+        let now = loomfox_core::time::now_secs();
+        (info.status, shown_state(company, Some((row, info)), info.status, now))
+    }
+
+    /// The company's last activity event: (verb, task id, by).
+    fn last_event(company: &std::path::Path) -> (String, Option<String>, String) {
+        let event = loomfox_core::activity::recent(company, 1).remove(0);
+        (event.verb, event.task, event.by)
+    }
+
+    /// A finished run of Wren's on the task, written as its agent's hooks write it, at `at`.
+    fn finished_run(project: &loomfox_core::Project, made: &Task, at: u64) {
+        let ts = |secs: u64| loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        let sessions = project.path.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let lines = [
+            serde_json::json!({"ts": ts(at), "event": "start", "session": "2026-12-12-000000-aa01", "agent": "claude", "fox": "wren",
+                "company": "Kitsune Studio", "project": "weekly-video", "task": made.key}),
+            serde_json::json!({"ts": ts(at), "event": "status", "status": "ready", "detail": "Lower-thirds animated, Mika in small caps."}),
+            serde_json::json!({"ts": ts(at), "event": "exit", "code": 0}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(sessions.join("2026-12-12-000000-aa01.jsonl"), text).unwrap();
+    }
+
+    /// Every move the task page's buttons make, through the functions they call, checked on
+    /// disk, in activity.jsonl and in what the page loads next.
+    #[test]
+    fn every_status_move_persists_logs_and_shows() {
+        let (_dir, root, company, project, made) = flow_root();
+        let id = made.id.clone();
+        let get = || task::get(&project, &["wren".to_string()], &made.key).unwrap();
+        assert_eq!(page_shows(&root, &made.key), (TaskStatus::Todo, TaskState::Queued));
+        assert_eq!(last_event(&company), (verb::CREATED.to_string(), id.clone(), GOD.to_string()));
+
+        // To do → In progress (the picker), then Wren's run, which ended without `loomfox done`.
+        move_to(&project, &get(), TaskStatus::Doing).unwrap();
+        assert_eq!(last_event(&company), (verb::STARTED.to_string(), id.clone(), GOD.to_string()));
+        finished_run(&project, &made, loomfox_core::time::now_secs());
+        let (status, state) = page_shows(&root, &made.key);
+        assert_eq!(status, TaskStatus::Doing);
+        assert!(matches!(state, TaskState::StoppedNoReport { .. }), "a run after the move speaks for it: {state:?}");
+
+        // In progress → In review (what `loomfox done` does), then Request changes → Send back.
+        // The move must be a later second than the run's end.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        move_to(&project, &get(), TaskStatus::Review).unwrap();
+        assert_eq!(page_shows(&root, &made.key), (TaskStatus::Review, TaskState::Review));
+        assert_eq!(last_event(&company), (verb::REVIEW.to_string(), id.clone(), GOD.to_string()));
+        let back = send_back(&project, &get(), "Use the brand font for the name.").unwrap();
+        assert_eq!(back.status, TaskStatus::Doing);
+        assert_eq!(get().status, TaskStatus::Doing, "sent back persists");
+        assert_eq!(last_event(&company), (verb::STARTED.to_string(), id.clone(), GOD.to_string()));
+        let chat = task::chat(&project, &get());
+        assert_eq!((chat.last().unwrap().by.as_str(), chat.last().unwrap().text.as_str()), (GOD, "Use the brand font for the name."));
+        // The run from before it was sent back no longer speaks: not "stopped without reporting".
+        assert_eq!(page_shows(&root, &made.key), (TaskStatus::Doing, TaskState::NoSession));
+        let stopped = || loomfox_core::activity::recent(&company, 100).iter().filter(|event| event.verb == verb::STOPPED).count();
+        let before = stopped();
+        page_shows(&root, &made.key);
+        assert_eq!(stopped(), before, "no new stopped event is logged against a task that was sent back");
+        assert_eq!(last_event(&company), (verb::STARTED.to_string(), id.clone(), GOD.to_string()));
+
+        // Back to review, then Approve → Done.
+        move_to(&project, &get(), TaskStatus::Review).unwrap();
+        let done = approve(&project, &get()).unwrap();
+        assert_eq!(done.status, TaskStatus::Done);
+        assert_eq!(page_shows(&root, &made.key), (TaskStatus::Done, TaskState::Done));
+        assert_eq!(last_event(&company), (verb::DONE.to_string(), id.clone(), GOD.to_string()));
+
+        // The picker: every status to every other, both directions, Done included.
+        let all = [TaskStatus::Todo, TaskStatus::Doing, TaskStatus::Review, TaskStatus::Done];
+        let verb_of = |status: TaskStatus| match status {
+            TaskStatus::Todo => verb::TODO,
+            TaskStatus::Doing => verb::STARTED,
+            TaskStatus::Review => verb::REVIEW,
+            _ => verb::DONE,
+        };
+        let shows = |status: TaskStatus| match status {
+            TaskStatus::Todo => TaskState::Queued,
+            TaskStatus::Doing => TaskState::NoSession,
+            TaskStatus::Review => TaskState::Review,
+            _ => TaskState::Done,
+        };
+        for from in all {
+            for to in all.into_iter().filter(|to| *to != from) {
+                if get().status != from {
+                    move_to(&project, &get(), from).unwrap();
+                }
+                let moved = move_to(&project, &get(), to).unwrap();
+                assert_eq!(moved.status, to, "{from:?} → {to:?}");
+                assert_eq!(get().status, to, "{from:?} → {to:?} persists");
+                assert_eq!(last_event(&company), (verb_of(to).to_string(), id.clone(), GOD.to_string()), "{from:?} → {to:?} is logged");
+                assert_eq!(page_shows(&root, &made.key), (to, shows(to)), "{from:?} → {to:?} shows");
+            }
+        }
     }
 
     fn test_task() -> Task {

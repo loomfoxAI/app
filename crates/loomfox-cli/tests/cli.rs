@@ -611,6 +611,72 @@ fn tasks_from_creation_to_merge_and_discard() {
 }
 
 #[cfg(unix)]
+/// The company's last activity event: (verb, task id, by).
+fn last_event(env: &Env) -> (String, String, String) {
+    let text = std::fs::read_to_string(env.company().join("activity.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let field = |name: &str| event[name].as_str().unwrap_or_default().to_string();
+    (field("verb"), field("task"), field("by"))
+}
+
+/// Every status a task can move to from the command line, in both directions: each move is on
+/// disk (`task show`), in activity.jsonl with its verb, and Done comes only from `task merge`.
+#[test]
+fn every_task_status_move_persists_and_is_logged() {
+    let env = Env::new();
+    env.booking();
+    let made = env.json(&["task", "create", "--project", "booking", "--title", "Lower-thirds", "--fox", "ren"]);
+    let id = made["id"].as_str().unwrap().to_string();
+    let status = || env.json(&["task", "show", "1"])["status"].as_str().unwrap().to_string();
+    assert_eq!(status(), "todo");
+    assert_eq!(last_event(&env), ("created".into(), id.clone(), "GOD".into()));
+
+    let verb = |to: &str| match to {
+        "todo" => "todo",
+        "doing" => "started",
+        _ => "review",
+    };
+    for (from, to) in [
+        ("todo", "doing"),
+        ("doing", "review"),
+        ("review", "doing"),
+        ("doing", "todo"),
+        ("todo", "review"),
+        ("review", "todo"),
+    ] {
+        assert_eq!(status(), from);
+        assert_eq!(env.json(&["task", "move", "1", "--status", to])["status"], to, "{from} → {to}");
+        assert_eq!(status(), to, "{from} → {to} persists");
+        assert_eq!(last_event(&env), (verb(to).into(), id.clone(), "GOD".into()), "{from} → {to} is logged");
+    }
+
+    // Done and Discarded aren't moves: merge and discard make them, and a refused move changes
+    // nothing.
+    for to in ["done", "discarded"] {
+        assert!(env.fails(&["task", "move", "1", "--status", to], 1).contains("task merge"));
+        assert_eq!(status(), "todo");
+    }
+
+    // Approve from the command line is the merge: started, sent to review, merged → Done.
+    env.json(&["task", "start", "1"]);
+    let folder = env.company().join("projects/booking/work/1-lower-thirds");
+    std::fs::write(folder.join("thirds.txt"), "Mika\n").unwrap();
+    env.json(&["task", "move", "1", "--status", "review"]);
+    assert_eq!(env.json(&["task", "merge", "1", "--commit-all"])["status"], "done");
+    assert_eq!(status(), "done");
+    assert_eq!(last_event(&env), ("done".into(), id.clone(), "GOD".into()));
+
+    // Out of Done, back to every open status.
+    for to in ["doing", "review", "todo"] {
+        assert_eq!(env.json(&["task", "move", "1", "--status", to])["status"], to, "done → {to}");
+        assert_eq!(status(), to);
+        assert_eq!(last_event(&env), (verb(to).into(), id.clone(), "GOD".into()));
+        env.json(&["task", "move", "1", "--status", "review"]);
+        let merged = env.json(&["task", "merge", "1"]);
+        assert_eq!(merged["status"], "done", "merging again after {to} (nothing new) is Done again");
+    }
+}
+
 #[test]
 fn task_archive_keeps_the_branch_and_discard_asks_before_unmerged_commits_go() {
     let env = Env::new();

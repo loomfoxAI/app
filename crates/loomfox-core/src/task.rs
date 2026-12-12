@@ -888,7 +888,7 @@ pub(crate) fn git_parts(project: &Project, task: &Task) -> Result<(PathBuf, Stri
 /// changes (unless `commit_all`, which commits them with the task title as the message) or when
 /// its branch and base changed the same files; otherwise makes the merge commit "Merge task
 /// {n}: {title}", removes the folder and branch, and marks it Done with the merge commit. In a
-/// folder project it only marks the task Done.
+/// folder project, or for a task merged before and reopened, it only marks the task Done.
 pub fn merge(project: &Project, task: &Task, commit_all: bool) -> Result<Task, TaskError> {
     if project.kind != ProjectKind::Code {
         return Ok(set_status(project, task, TaskStatus::Done)?);
@@ -900,6 +900,11 @@ pub fn merge(project: &Project, task: &Task, commit_all: bool) -> Result<Task, T
         )));
     }
     let (repo, base, branch) = git_parts(project, task)?;
+    // Merged before, then moved back out of Done: its work is in its base and its branch is
+    // gone, so merging again only marks it Done (git would fail on the missing branch).
+    if task.merged_commit.is_some() && !git::has_branch(&repo, &branch) {
+        return Ok(set_status(project, task, TaskStatus::Done)?);
+    }
     if task.started() {
         let dirty = git::dirty_files(&task.dir)?;
         if !dirty.is_empty() {

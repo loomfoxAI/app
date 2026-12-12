@@ -301,6 +301,9 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   up). Each state has one name (`TaskState::name`): Queued, Working, Monitoring, No update,
   After restart, Needs you, Stopped without reporting, Interrupted, Failed, In review, Done,
   Waiting on, Paused and Idle (plus No agent, for a task in progress that no agent works on).
+  A session that is over and ended before the task last moved status (`activity::status_moves`:
+  sent back from review, reopened from Done, moved by hand) no longer speaks for it, so a task
+  sent back reads No agent, not Stopped without reporting, and no "stopped" is logged for it.
   `face` gives the words, the colour (`Tone`), whether it needs you and its buttons;
   `row_action` is a task row's one button: Stop while its agent works, Check in once it went
   quiet, else the first of its buttons. `for_task` also turns a task in progress with no
@@ -1517,7 +1520,7 @@ loomfox task create --project P --title T [--body B | --body-file F] [--worker W
                                                  # without --worker the task is yours
 loomfox task move N --status todo|doing|review
 loomfox task assign N --worker ID | --you      # hand it to a bot, or take it back
-loomfox task merge N [--commit-all]
+loomfox task merge N [--commit-all]            # a merged task moved back out of Done: only Done again
 loomfox task discard N [--force]
 loomfox agent installed
 loomfox agent launch (--task N --project P | --project P) [--agent claude] [--worker W] [--prompt TEXT]
