@@ -93,6 +93,9 @@ pub struct HomeView {
     pub approvals: Vec<Approval>,
     /// Live agent sessions: working, or asking you something.
     pub runs: Vec<RunView>,
+    /// Open tasks whose latest session (an agent's or a shell's) you ended on purpose, by
+    /// (project id, task key): when. Such a task is Closed, not "No update", and not in Needs you.
+    pub closed: HashMap<(String, String), u64>,
     /// Runs a channel's post woke that have ended, oldest first: their summary goes in that
     /// channel.
     pub channel_runs: Vec<ChannelRun>,
@@ -821,6 +824,31 @@ fn over_before_move(state: &TaskState, last: u64, moved: Option<u64>, now: u64) 
     !state.face(now).running && moved.is_some_and(|moved| last < moved)
 }
 
+/// The open tasks whose latest session, shells included, you closed (and that haven't moved
+/// status since): when, by (project id, task key).
+fn closed_tasks(
+    sessions: &[usage::Session],
+    statuses: &HashMap<(String, String), TaskStatus>,
+    moved: &HashMap<(String, String), u64>,
+) -> HashMap<(String, String), u64> {
+    let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
+    for session in sessions {
+        let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
+        if !statuses.get(&key).is_some_and(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) {
+            continue;
+        }
+        let slot = latest.entry(key).or_insert(session);
+        if (session.started, session.last) > (slot.started, slot.last) {
+            *slot = session;
+        }
+    }
+    latest
+        .into_iter()
+        .filter(|(key, session)| session.closed && moved.get(key).is_none_or(|moved| session.last >= *moved))
+        .map(|(key, session)| (key, session.last))
+        .collect()
+}
+
 /// A session without a task asks you for at most this long (the host may have gone away
 /// without saying so).
 const QUESTION_FRESH: u64 = 24 * 60 * 60;
@@ -840,7 +868,9 @@ fn home(
     let by_session = usage::spend_by_session(company, &month);
     let now = loomfox_core::time::now_secs();
     let app_started = app_started(now);
-    let sessions: Vec<usage::Session> = usage::sessions(company).into_iter().filter(|session| session.agent != "shell").collect();
+    let every = usage::sessions(company);
+    let closed = closed_tasks(&every, statuses, moved);
+    let sessions: Vec<usage::Session> = every.into_iter().filter(|session| session.agent != "shell").collect();
     // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
     let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
     for session in &sessions {
@@ -912,6 +942,7 @@ fn home(
         spend_by_project: usage::spend_by_project(company, &month),
         spend_by_task: usage::spend_by_task(company),
         runs,
+        closed,
         channel_runs,
         doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
         review: tasks().filter(|task| task.status == TaskStatus::Review).count(),
@@ -1096,7 +1127,7 @@ mod tests {
 
     use loomfox_core::fox::{self, NewFox};
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    pub(super) fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -1450,5 +1481,65 @@ mod rederive_tests {
         assert!(runs[0].running(now));
         // Again with nothing new: nothing changes.
         assert!(!rederive(&mut companies));
+    }
+
+    /// The bug: a task's agent tab you closed came back as "was interrupted" in Needs you on every
+    /// load, for good. With the closed mark it is in no list of runs, its task reads Closed,
+    /// and a reload (an app restart) keeps it so; Dismiss writes the same mark for one closed
+    /// before the mark existed.
+    #[test]
+    fn a_session_you_closed_leaves_needs_you_for_good() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let repo = company.join("projects/booking/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.parent().unwrap().join("project.toml"), "name = \"Booking\"\nkind = \"code\"\n").unwrap();
+        super::tests::git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
+        super::tests::git(&repo, &["add", "README.md"]);
+        super::tests::git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
+        loomfox_core::git::trust(&repo).unwrap();
+        let project = loomfox_core::Project::open(company.join("projects/booking"));
+        let made = task::create(&project, &NewTask { title: "bright-heron".into(), ..NewTask::default() }).unwrap();
+        let made = task::start(&project, &made).unwrap();
+        // After the task started: an agent mid-turn, then hung up on as its tab went.
+        let at = |secs: u64| loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(loomfox_core::time::now_secs() + secs));
+        let sessions = project.path.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let file = sessions.join("2026-12-12-090000-abc123.jsonl");
+        let start = serde_json::json!({"ts": at(1), "event": "start", "agent": "claude", "project": "booking", "task": made.key, "worktree": made.dir});
+        let working = serde_json::json!({"ts": at(2), "event": "status", "status": "working"});
+        let exit = serde_json::json!({"ts": at(3), "event": "exit", "code": null});
+        std::fs::write(&file, format!("{start}\n{working}\n{exit}\n")).unwrap();
+        let key = ("booking".to_string(), made.key.clone());
+
+        // Without the mark: the old behaviour, a crash in Needs you (what Dismiss is for).
+        let before = super::load(Some(root.clone()));
+        let runs = &before[0].home.runs;
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(runs[0].state, TaskState::Interrupted { .. }), "{:?}", runs[0].state);
+        assert!(runs[0].needs_you);
+        assert!(before[0].home.closed.is_empty());
+
+        // Closed by you (the tab's close, or Dismiss): written once, read on every load after.
+        loomfox_agents::session::append(&file, loomfox_agents::session::SessionEvent::Closed).unwrap();
+        for _restart in 0..2 {
+            let after = super::load(Some(root.clone()));
+            assert!(after[0].home.runs.is_empty(), "not in Needs you nor running: {:?}", after[0].home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
+            assert!(after[0].home.closed.contains_key(&key), "its task knows you closed it");
+        }
+        assert!(loomfox_core::usage::closed_by_you(&file), "an app that starts doesn't make it a tab again");
+
+        // A shell tab you closed counts for its task too, though shells are never runs.
+        std::fs::remove_file(&file).unwrap();
+        let shell = serde_json::json!({"ts": at(1), "event": "start", "agent": "shell", "project": "booking", "task": made.key});
+        let closed = serde_json::json!({"ts": at(2), "event": "closed"});
+        std::fs::write(sessions.join("2026-12-12-090100-def456.jsonl"), format!("{shell}\n{closed}\n{exit}\n")).unwrap();
+        let shells = super::load(Some(root));
+        assert!(shells[0].home.runs.is_empty());
+        assert!(shells[0].home.closed.contains_key(&key));
     }
 }

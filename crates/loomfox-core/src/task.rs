@@ -1369,6 +1369,19 @@ pub(crate) mod tests {
         assert_eq!(discard(&project, &idle, false).unwrap().status, TaskStatus::Discarded);
     }
 
+    /// A worktree with no changes and no commits of its own goes at once: folder and branch.
+    #[test]
+    fn an_empty_worktree_discards_without_asking() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let task = start(&project, &create(&project, &NewTask { title: "bright-heron".into(), ..NewTask::default() }).unwrap()).unwrap();
+        assert!(task.dir.is_dir());
+        let gone = discard(&project, &task, false).unwrap();
+        assert_eq!(gone.status, TaskStatus::Discarded);
+        assert!(!task.dir.exists());
+        assert!(!git::has_branch(&repo, "task/1-bright-heron"));
+    }
+
     #[test]
     fn discarding_an_unmerged_branch_asks_first_and_a_merged_one_goes_with_dash_d() {
         let (_dir, project) = setup();

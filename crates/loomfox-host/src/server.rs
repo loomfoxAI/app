@@ -243,6 +243,8 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
             let list: Vec<Value> = lock(state)
                 .sessions
                 .values()
+                // One the app closed is gone for it, though its program has a moment to exit.
+                .filter(|session| !session.killed)
                 .map(|session| {
                     let idle = session.last_typed.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     let typed_at = session

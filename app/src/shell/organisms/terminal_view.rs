@@ -801,8 +801,13 @@ impl TerminalView {
 }
 
 impl TerminalView {
-    /// The tab was closed: end its program (in the session host too).
+    /// The tab was closed: end its program (in the session host too). Its session file says
+    /// first that you closed it, so the hang-up that follows isn't read as a crash or a missing
+    /// report, now or after the app restarts.
     pub fn close(&mut self) {
+        if let Some(session) = &self.session {
+            let _ = session::append(&session.path, SessionEvent::Closed);
+        }
         if let Some(terminal) = &self.terminal {
             terminal.kill();
         }

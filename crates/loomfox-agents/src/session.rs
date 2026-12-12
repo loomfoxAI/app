@@ -13,7 +13,8 @@
 //! ```
 //!
 //! `status` is `working`, `needs_you`, `ready` or `idle`; `detail` is optional. `code` is null
-//! when a signal ended the process. The app and the agent hooks both append; each line is one
+//! when a signal ended the process. `{"event":"closed"}` says you ended it on purpose (closed its
+//! tab, or dismissed it from Needs you): nothing about it needs you any more. The app and the agent hooks both append; each line is one
 //! `write` on a file opened for appending, so lines from the two don't interleave.
 
 use std::fs::{File, OpenOptions};
@@ -48,6 +49,9 @@ pub enum SessionEvent {
     Exit {
         code: Option<i32>,
     },
+    /// You ended it on purpose: closed its tab, or dismissed it. Written before the hang-up, so
+    /// the exit that follows is not taken for a crash.
+    Closed,
     /// The agent's own transcript (Claude Code's `transcript_path`), where its token usage is
     /// read from. Written once per path.
     Transcript {
@@ -173,7 +177,7 @@ impl TurnClock {
             SessionEvent::Status { status: SessionStatus::Ready | SessionStatus::Failed, .. } | SessionEvent::Exit { .. } => {
                 self.finished = Some(at);
             },
-            SessionEvent::Status { .. } | SessionEvent::Transcript { .. } => {},
+            SessionEvent::Status { .. } | SessionEvent::Transcript { .. } | SessionEvent::Closed => {},
         }
     }
 
