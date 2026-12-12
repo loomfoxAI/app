@@ -1242,6 +1242,8 @@ impl Shell {
     /// presses Create.
     pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        // The form itself, as "Describe who you need instead" shows it.
+        self.hire.onboard.step = None;
         let handle = gpui::Focusable::focus_handle(self.new_fox.name.read(cx), cx);
         window.focus(&handle, cx);
         if let Some(name) = name {
@@ -1260,6 +1262,8 @@ impl Shell {
     /// skills, the company's three connectors (one read only) and a budget.
     pub fn show_hire_filled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        // The form itself, as "Describe who you need instead" shows it.
+        self.hire.onboard.step = None;
         let text = [
             (&self.new_fox.name, "Wren"),
             (&self.new_fox.role, "backend engineer"),

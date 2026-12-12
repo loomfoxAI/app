@@ -194,13 +194,14 @@ fn tint_png(png: &[u8], paper: u32, tint: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// How a monogram's initials are set: family, weight, size and letter spacing, both in ems of
-/// the tile. Only bundled fonts, so the saved portrait is the one picked on every machine.
-pub(in crate::shell) const MONO_STYLES: [(&str, u16, f32, f32); 4] = [
-    ("Inter", 600, 0.36, -0.04),
-    ("Inter", 400, 0.36, -0.02),
-    ("JetBrains Mono", 500, 0.3, 0.0),
-    ("Inter", 500, 0.26, 0.14),
+/// How a monogram's initials are set: family, weight, size and letter spacing (both in ems of
+/// the tile), and whether they are inverted: the color on ink. Only bundled fonts, so the saved portrait is
+/// the one picked on every machine.
+pub(in crate::shell) const MONO_STYLES: [(&str, u16, f32, f32, bool); 4] = [
+    ("Inter", 600, 0.42, -0.04, false),
+    ("Inter", 400, 0.34, 0.08, false),
+    ("JetBrains Mono", 500, 0.3, 0.0, false),
+    ("Inter", 600, 0.42, -0.02, true),
 ];
 
 /// The monogram's ink, dark on every tint.
@@ -242,15 +243,16 @@ fn monogram_png(initials: &str, style: usize, tint: u32) -> Option<Vec<u8>> {
         }
         Arc::new(db)
     });
-    let (family, weight, size, spacing) = MONO_STYLES[style % MONO_STYLES.len()];
+    let (family, weight, size, spacing, inverted) = MONO_STYLES[style % MONO_STYLES.len()];
     let side = MONO_SIDE as f32;
     let size = side * size;
     let spacing = size * spacing;
     // Centered on the cap height (about 0.73em in both families); the spacing trails the last
     // letter, so the run starts half of it right.
     let (x, y) = (side / 2.0 + spacing / 2.0, side / 2.0 + size * 0.365);
+    let (ground, ink) = if inverted { (MONO_INK, tint) } else { (tint, MONO_INK) };
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"><rect width="{side}" height="{side}" fill="#{tint:06X}"/><text x="{x}" y="{y}" text-anchor="middle" font-family="{family}" font-weight="{weight}" font-size="{size}" letter-spacing="{spacing}" fill="#{MONO_INK:06X}">{}</text></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"><rect width="{side}" height="{side}" fill="#{ground:06X}"/><text x="{x}" y="{y}" text-anchor="middle" font-family="{family}" font-weight="{weight}" font-size="{size}" letter-spacing="{spacing}" fill="#{ink:06X}">{}</text></svg>"##,
         escape_xml(initials)
     );
     let options = usvg::Options { fontdb: fonts.clone(), ..usvg::Options::default() };
@@ -1163,20 +1165,21 @@ mod tests {
 
     #[test]
     fn a_monogram_is_its_tint_with_dark_initials() {
-        for style in 0..MONO_STYLES.len() {
+        for (style, lettering) in MONO_STYLES.iter().enumerate() {
             let bytes = monogram_png(&initials("Ada Lovelace"), style, TINTS[5].1).unwrap();
             let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
             assert_eq!(image.dimensions(), (MONO_SIDE, MONO_SIDE));
             let sky = TINTS[5].1;
-            let want = [(sky >> 16) as u8, (sky >> 8) as u8, sky as u8, 255];
-            assert_eq!(image.get_pixel(4, 4).0, want, "style {style}");
-            // The letters are drawn: the middle band holds ink-dark pixels.
+            let rgb = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255];
+            let (ground, ink) = if lettering.4 { (MONO_INK, sky) } else { (sky, MONO_INK) };
+            assert_eq!(image.get_pixel(4, 4).0, rgb(ground), "style {style}");
+            // The letters are drawn: the middle band holds pixels in the ink.
             let mid = MONO_SIDE / 2;
-            let dark = (MONO_SIDE / 4..MONO_SIDE * 3 / 4)
+            let inked = (MONO_SIDE / 4..MONO_SIDE * 3 / 4)
                 .flat_map(|x| (mid - 20..mid + 20).map(move |y| (x, y)))
-                .filter(|&(x, y)| image.get_pixel(x, y).0[..3].iter().all(|&c| c < 80))
+                .filter(|&(x, y)| image.get_pixel(x, y).0 == rgb(ink))
                 .count();
-            assert!(dark > 100, "style {style}: {dark} dark pixels");
+            assert!(inked > 100, "style {style}: {inked} inked pixels");
         }
     }
 
