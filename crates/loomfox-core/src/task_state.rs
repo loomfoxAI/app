@@ -420,7 +420,8 @@ pub fn derive(status: TaskStatus, sessions: &[SessionFacts], app_started: u64, n
     }
     let Some(state) = sessions
         .iter()
-        .filter(|facts| linked(facts.session))
+        // A program known gone (its end not recorded yet) is as good as ended.
+        .filter(|facts| linked(facts.session) && facts.liveness != Liveness::Gone)
         .map(|facts| (session_state(facts, app_started, now), facts.session.started, facts.session.last))
         .max_by_key(|(state, started, last)| (urgency(state, now), *started, *last))
         .map(|(state, ..)| state)
@@ -475,10 +476,11 @@ pub fn urgency(state: &TaskState, now: u64) -> u8 {
     }
 }
 
-/// Whether a session still belongs to its task: every one but those you ended on purpose
-/// (closed its tab, or dismissed it). Its file keeps its task for history and spend.
+/// Whether a session still belongs to its task: only while it hasn't ended. One you closed, one
+/// whose program exited or went with the host, one whose folder went: nothing in it can be acted
+/// on, so it says nothing of its task any more. Its file keeps its task for history and spend.
 pub fn linked(session: &Session) -> bool {
-    !session.closed
+    !session.closed && !session.exited
 }
 
 /// One session's own state, whatever its task's status: Done once its agent ran `loomfox done`
@@ -487,6 +489,12 @@ pub fn for_session(facts: &SessionFacts, reported: bool, app_started: u64, now: 
     if reported || (facts.session.exited && facts.session.exit_code == Some(0)) {
         return TaskState::Done;
     }
+    session_state(facts, app_started, now)
+}
+
+/// What one session says of itself, how it ended included (Failed, Interrupted, Stopped without
+/// reporting), as its task would have shown it before it ended.
+pub fn of_session(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState {
     session_state(facts, app_started, now)
 }
 
@@ -568,8 +576,9 @@ mod tests {
         SessionFacts { session, liveness, open_jobs: Vec::new() }
     }
 
+    /// What one session says of itself (a task's roll-up leaves out those that ended).
     fn state(session: &Session, liveness: Liveness) -> TaskState {
-        derive(TaskStatus::Doing, &[facts(session, liveness)], NOW - 3 * HOUR, NOW)
+        session_state(&facts(session, liveness), NOW - 3 * HOUR, NOW)
     }
 
     #[test]
@@ -765,7 +774,7 @@ mod tests {
             closed.closed = true;
             closed.exited = true;
             for liveness in [Liveness::Gone, Liveness::Unknown, Liveness::Alive] {
-                assert_eq!(state(&closed, liveness), TaskState::NoSession, "{status} {liveness:?}");
+                assert_eq!(derive(TaskStatus::Doing, &[facts(&closed, liveness)], 0, NOW), TaskState::NoSession, "{status} {liveness:?}");
                 assert_eq!(derive(TaskStatus::Review, &[facts(&closed, liveness)], 0, NOW), TaskState::Review);
             }
             let task = for_task(TaskStatus::Doing, &[facts(&closed, Liveness::Gone)], &Holds::default(), NOW - 5 * HOUR, NOW - 3 * HOUR, NOW);
@@ -781,10 +790,12 @@ mod tests {
         other.detail = Some("Allow Bash?".into());
         let both = [facts(&closed, Liveness::Gone), facts(&other, Liveness::Alive)];
         assert_eq!(derive(TaskStatus::Doing, &both, 0, NOW).kind(), Kind::NeedsYou);
-        // The same session without the mark is what a crash looks like.
+        // The same session without the mark is what a crash looks like: the session says
+        // Interrupted, its task its plain status.
         let mut cut = session(Some("working"), 5 * 60);
         cut.exited = true;
         assert_eq!(state(&cut, Liveness::Gone).kind(), Kind::Interrupted);
+        assert_eq!(derive(TaskStatus::Doing, &[facts(&cut, Liveness::Gone)], 0, NOW), TaskState::NoSession);
     }
 
     /// A task formed from sessions by several bots says what most needs saying of any of them,
@@ -809,8 +820,13 @@ mod tests {
         quiet.exit_code = Some(0);
         quiet.status = Some("ready".into());
         quiet.started = NOW - 30;
+        // Sessions that ended (failed, stopped, interrupted, or gone without an exit line yet)
+        // say nothing of their task: it shows its plain status.
         let ended = [facts(&failed, Liveness::Gone), facts(&quiet, Liveness::Gone)];
-        assert_eq!(derive(TaskStatus::Doing, &ended, 0, NOW).kind(), Kind::Failed, "a failure over a newer quiet end");
+        assert_eq!(derive(TaskStatus::Doing, &ended, 0, NOW).face(NOW).label, "Doing", "only ended sessions");
+        let gone = session(Some("working"), 60);
+        assert_eq!(derive(TaskStatus::Todo, &[facts(&gone, Liveness::Gone)], 0, NOW), TaskState::Queued);
+        assert_eq!(derive(TaskStatus::Doing, &[facts(&gone, Liveness::Gone), facts(&asking, Liveness::Alive)], 0, NOW).kind(), Kind::NeedsYou);
         // No linked session: its plain status.
         assert_eq!(derive(TaskStatus::Doing, &[], 0, NOW).face(NOW).label, "Doing");
         assert_eq!(derive(TaskStatus::Review, &both, 0, NOW), TaskState::Review);

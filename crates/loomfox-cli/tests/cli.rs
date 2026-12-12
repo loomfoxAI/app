@@ -2072,6 +2072,24 @@ fn when_the_host_is_killed_the_app_reconnects_and_its_runs_end() {
     host.close();
 }
 
+/// A session's program killed under it (no tab, nobody watching): its run ends by itself, as
+/// exited by a signal, and its task keeps its status.
+#[cfg(unix)]
+#[test]
+fn a_killed_program_ends_its_run_and_leaves_its_task_alone() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    wait_until("the session in the host", || hosted(&env, &file).is_some());
+    let pid = hosted(&env, &file).unwrap().pid;
+    assert!(Process::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    wait_until("the run to end", || run_record(&env, n).ended.is_some());
+    assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("exited"));
+    assert_eq!(loomfox_core::run_end::exit_line(&file), Some((None, Some("exited".into()))));
+    let tasks = env.json(&["task", "list"]);
+    assert_eq!(tasks[0]["status"], "doing", "{tasks}");
+    assert_eq!(env.json(&["dispatch", "list", "--live"])["dispatches"].as_array().unwrap().len(), 0);
+}
+
 /// SIGTERM (and SIGINT) stop the host within a few seconds: every session it runs ends, even a
 /// program that ignores the hangup (its process group is killed after the grace), each run is
 /// ended "host lost", the host's socket and pid files go, and it exits 0.

@@ -1324,6 +1324,24 @@ mod tests {
         assert_eq!(session_place(&worktree, None), "1-bright-heron");
     }
 
+    /// A session whose program died: with its tab open it keeps its row, saying how it ended
+    /// (it has left the open sessions, so only the tab speaks), until the tab closes; with no
+    /// tab there is no row at all.
+    #[test]
+    fn a_dead_sessions_row_follows_its_tab() {
+        use crate::panes::Layout;
+        let mut layout: Layout<(bool, &str)> = Layout::new();
+        layout.focused_mut().push((true, "codex"));
+        let rows = |layout: &Layout<(bool, &str)>| sessions_in(layout, |tab| tab.0);
+        assert_eq!(rows(&layout).len(), 1);
+        assert_eq!(session_face(None, SessionStatus::Failed, Some(Some(3)), Some(3), None, false, 0), (Glyph::Failed, "Failed: exit 3".into()));
+        assert_eq!(session_face(None, SessionStatus::Failed, Some(None), None, None, false, 0), (Glyph::Interrupted, "Interrupted".into()));
+        assert_eq!(session_face(None, SessionStatus::Ready, Some(Some(0)), None, None, false, 0), (Glyph::Done, "Done".into()));
+        layout.take(0, 0);
+        assert!(rows(&layout).is_empty());
+        assert_eq!(nest_items(true, rows(&layout).len(), true), vec![NestItem::You, NestItem::NewWorktree]);
+    }
+
     /// A session's row and tab say its own state in the board's words: never a task's status.
     #[test]
     fn a_session_says_its_own_state() {

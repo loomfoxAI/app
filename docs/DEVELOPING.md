@@ -386,23 +386,34 @@ UTC times:
   ran. `how` says how it ended when Loomfox knows: `exited`, `closed` (by you: a tab closed, a
   task discarded, a workflow stopped), `host_lost` (the host died, the computer restarted, or
   Loomfox quit with the program in it), `folder_gone`, `spawn_failed`.
-- Closing a tab or dismissing a session from Needs you writes one record: the exit line with
+- Closing a tab writes one record: the exit line with
   `"how":"closed"` (through `run_end`, which also ends its dispatch as closed by you). A session
   that had already ended gets a second exit line saying `closed`, with the first one's code;
   the last exit line is the one read. `{"event":"closed"}`, from older files, reads the same
-  (`usage::Session::closed`). A closed session is unlinked from its task
-  (`task_state::linked`): it no longer speaks for the task, the task's status (To do, Doing,
-  Review, Done) never changes because of it, and the task's Runs list leaves it out (its cost
-  still counts). Its history keeps it, as "Ended". A program that had failed keeps
-  "Failed (exit N)".
+  (`usage::Session::closed`). A session that ended in any way (closed, exited, failed, lost
+  with the host, its folder gone) is unlinked from its task (`task_state::linked`; a program
+  the host says is gone counts as ended before its exit line is written): it no longer speaks
+  for the task, the task's status (To do, Doing, Review, Done) never changes because of it, and
+  the task's Runs list leaves it out (its cost still counts). Its history keeps it, as "Ended".
+  A program that had failed keeps "Failed (exit N)".
+- Dead sessions close themselves. Each reconcile pass (startup, a host change, the 15s tick;
+  `data::reconcile`) ends the runs whose program is gone (`run_end::reconcile_root`) and then
+  every other session file with no exit line whose program the host says is gone
+  (`end_dead_sessions`: "host lost", or "folder gone"), past the launch grace. Nothing in such a
+  session can be acted on, so Needs you never lists it and has no Dismiss: the activity log
+  gets at most one informational line ("… was interrupted", "… failed", "… stopped without
+  reporting"; `HomeView::ended`, `note_states`). Its sidebar row follows its tab: a tab still
+  open keeps the row with its final state (Failed: exit N, Interrupted, Done) until it closes;
+  with no tab there is no row.
 - A task is formed from any number of sessions, by any bots and you. Each session has its own
   state (`task_state::for_session`, `data::SessionView`): Working, Monitoring, Needs you, Idle,
   No update, After restart, Interrupted, Stopped without reporting, Failed, Paused, and Done once
   its agent ran `loomfox done` or its program exited cleanly. A task's own status is Companies
   mode's; a session's state never carries it. While the task is To do or Doing, its badge (Home,
-  board, bot page, org) rolls up all its linked sessions: the one that most needs saying speaks
-  (`task_state::urgency`: Needs you, then what runs, then Failed, then other ends; the latest
-  among equals). With none linked it shows its plain status (To do, Doing, Review, Done).
+  board, bot page, org) rolls up all its linked sessions, those that haven't ended: the one that
+  most needs saying speaks (`task_state::urgency`: Needs you, then what runs, then the rest; the
+  latest among equals). With none linked (its only session died, say) it shows its plain status
+  (To do, Doing, Review, Done).
 - The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
   the session's dispatch. Agents append `status` lines through hook mode.
 
