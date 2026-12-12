@@ -489,7 +489,7 @@ impl Shell {
                 div().flex_grow(count(flow) as f32).flex_basis(px(0.0)).bg(flow.color())
             }),
         );
-        let legend = div().flex().flex_wrap().gap(px(14.0)).text_xs().font_family(mono.clone()).children(
+        let legend = div().flex().flex_wrap().gap(px(14.0)).text_xs().font_features(crate::tokens::fonts::numeric()).children(
             Flow::BAR
                 .into_iter()
                 .filter(|flow| count(*flow) > 0)
@@ -700,7 +700,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let home = &company.home;
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
         let active = states.iter().filter(|(_, state)| !matches!(state, WorkerState::Pending)).count();
         // Bots with an agent at work, and bots whose last run failed: from their runs.
@@ -780,7 +779,7 @@ impl Shell {
         };
         let big = |text: String| div().text_size(px(22.0)).line_height(px(24.0)).font_weight(FontWeight::SEMIBOLD).child(text);
         // Wraps to a second line rather than cut a count off.
-        let small = |text: String| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let small = |text: String| div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(text);
         let spend_value = div()
             .flex()
             .items_baseline()
@@ -845,7 +844,6 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let name_of = |id: &str| loomfox_core::approval::requester_words(id).or_else(|| company.profile(id).map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
         let face_of = |id: &str, size: f32| {
             let fox = company.profile(id);
@@ -945,7 +943,6 @@ impl Shell {
                         .border_1()
                         .border_color(theme.border)
                         .text_xs()
-                        .font_family(mono.clone())
                         .text_color(theme.muted_foreground)
                         .child("Browser");
                     let about: Vec<String> =
@@ -1102,7 +1099,7 @@ impl Shell {
                             div()
                                 .id("home-see-all")
                                 .text_xs()
-                                .font_family(mono.clone())
+                                .font_features(crate::tokens::fonts::numeric())
                                 .text_color(theme.muted_foreground)
                                 .cursor_pointer()
                                 .hover(|this| this.text_color(theme.foreground))
@@ -1196,7 +1193,7 @@ impl Shell {
                         .border_t_1()
                         .border_color(theme.border)
                         .text_size(px(13.0))
-                        .child(div().w(px(30.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
+                        .child(div().w(px(30.0)).flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(when))
                         .child(
                             div()
                                 .flex_1()
@@ -1219,14 +1216,13 @@ impl Shell {
     /// Full log: every event in the company's `activity.jsonl`, newest first, as last read.
     pub(in crate::shell) fn activity_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let now = loomfox_core::time::now_secs();
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let log = self.co.activity_log.as_ref().filter(|(path, _)| *path == company.path).map(|(_, events)| events);
         let header = div()
             .flex()
             .items_center()
             .gap_3()
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Activity"))
-            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(mono).text_color(theme.muted_foreground).child(company.name.clone()));
+            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(company.name.clone()));
         let body = match log {
             None => div().px_4().py_3().child(quiet("Reading the log…", theme)).into_any_element(),
             Some(events) if events.is_empty() => div().px_4().py_3().child(quiet("What your team does shows here.", theme)).into_any_element(),

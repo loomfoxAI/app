@@ -453,7 +453,7 @@ impl Shell {
                                 .py(px(2.0))
                                 .rounded(px(6.0))
                                 .border_1()
-                                .font_family(self.mono.clone())
+                                .font_features(crate::tokens::fonts::numeric())
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
                                 .border_color(if on { brand::fox_orange().opacity(0.55) } else { theme.border })

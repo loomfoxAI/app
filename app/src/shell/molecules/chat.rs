@@ -46,7 +46,7 @@ pub(in crate::shell) fn card(tone: CardTone, theme: &Theme) -> Div {
 }
 
 /// A card's title and the mono line under it.
-pub(in crate::shell) fn card_text(title: impl Into<SharedString>, line: Option<String>, mono: SharedString, theme: &Theme) -> Div {
+pub(in crate::shell) fn card_text(title: impl Into<SharedString>, line: Option<String>, theme: &Theme) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -54,7 +54,7 @@ pub(in crate::shell) fn card_text(title: impl Into<SharedString>, line: Option<S
         .flex_col()
         .child(div().text_sm().truncate().child(title.into()))
         .children(line.filter(|line| !line.is_empty()).map(|line| {
-            div().text_xs().font_family(mono).text_color(theme.muted_foreground).truncate().child(line)
+            div().text_xs().text_color(theme.muted_foreground).truncate().child(line)
         }))
 }
 

@@ -592,7 +592,6 @@ impl Shell {
         pick: fn(&mut Shell, usize),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mono = fonts::mono(cx);
         let segments: Vec<AnyElement> = items
             .into_iter()
             .enumerate()
@@ -618,7 +617,7 @@ impl Shell {
                         .child(label)
                         .children(count.map(|count| {
                             div()
-                                .font_family(mono.clone())
+                                .font_features(crate::tokens::fonts::numeric())
                                 .text_size(px(12.0))
                                 .text_color(hex(MUTED))
                                 .child(count.to_string())
@@ -1641,7 +1640,7 @@ fn split_front_matter(text: &str) -> (Option<&str>, &str) {
 }
 
 /// A card's title row: the title, and an aside on the right.
-fn card_title(title: impl Into<String>, aside: Option<String>, mono: gpui::SharedString) -> Div {
+fn card_title(title: impl Into<String>, aside: Option<String>) -> Div {
     div()
         .flex()
         .items_center()
@@ -1655,7 +1654,7 @@ fn card_title(title: impl Into<String>, aside: Option<String>, mono: gpui::Share
         )
         .children(aside.map(|aside| {
             div()
-                .font_family(mono)
+                .font_features(crate::tokens::fonts::numeric())
                 .text_size(px(12.0))
                 .text_color(hex(MUTED))
                 .child(aside)
@@ -1907,7 +1906,7 @@ impl Shell {
                     .child("Files")
                     .child(
                         div()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(12.0))
                             .text_color(hex(DIM))
@@ -2232,7 +2231,7 @@ impl Shell {
             .gap_3()
             .px_4()
             .py(px(14.0))
-            .child(card_title("Source", None, mono.clone()))
+            .child(card_title("Source", None))
             .child(facts)
             .child(status)
     }
@@ -2244,10 +2243,9 @@ impl Shell {
         workers: &[&FoxView],
         cx: &mut Context<Self>,
     ) -> Div {
-        let mono = fonts::mono(cx);
         let have = users(company, skill).len();
         let card = card().flex().flex_col().overflow_hidden().child(
-            card_title("Bots with this skill", Some(format!("{have} of {}", workers.len())), mono)
+            card_title("Bots with this skill", Some(format!("{have} of {}", workers.len())))
                 .px(px(14.0))
                 .pt_3()
                 .pb_2(),

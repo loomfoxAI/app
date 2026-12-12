@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Subscription, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, Subscription, div, prelude::*, px};
 use loomfox_core::waitlist::{self, Joined};
 
 use crate::data::CompanyView;
@@ -91,7 +91,6 @@ impl Shell {
     }
 
     fn storefront(&self, company: Option<&str>, joined: Option<&Joined>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let locked = |id: &'static str, label: &'static str| {
             Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full().disabled(true)
         };
@@ -105,7 +104,6 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .text_xs()
-                    .font_family(mono.clone())
                     .text_color(theme.muted_foreground)
                     .child(match company {
                         Some(name) => format!("Sell {name} on Loomfox Market"),

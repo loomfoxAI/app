@@ -512,7 +512,7 @@ impl Shell {
                             .child(div().text_color(theme.muted_foreground).child("Bot settings ›"))
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone())),
                     )
-                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.join(" · "))),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(line.join(" · "))),
             )
             // The worker's page is in Companies; Settings never switches there on its own.
             .when(self.mode == crate::shell::COMPANIES_MODE, |this| {

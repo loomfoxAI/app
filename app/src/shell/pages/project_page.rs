@@ -399,7 +399,7 @@ impl Shell {
     /// ID, Task, Agent, Runtime, Status and Spend: a row opens the task's page.
     fn tasks_table(&self, company: &CompanyView, project: &ProjectView, lines: Vec<TaskLine>, overview: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
-        let head = |text: &'static str| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let head = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
         let header = div()
             .flex()
             .items_center()
@@ -480,7 +480,7 @@ impl Shell {
                                 .flex()
                                 .justify_end()
                                 .text_xs()
-                                .font_family(mono.clone())
+                                .font_features(crate::tokens::fonts::numeric())
                                 .text_color(if line.spend.is_some() { theme.foreground } else { theme.muted_foreground })
                                 .child(line.spend.map(dollars).unwrap_or_else(|| "–".into())),
                         )
@@ -711,9 +711,8 @@ impl Shell {
     /// what it spent here this month.
     #[allow(clippy::too_many_arguments)]
     fn project_bots_table(&self, company: &CompanyView, project: &ProjectView, agents: &[String], tasks: &[HomeTask], now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
-        let head = |text: &'static str| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
-        let number = |text: String| div().w(px(COUNT_W)).flex_none().flex().justify_end().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let head = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let number = |text: String| div().w(px(COUNT_W)).flex_none().flex().justify_end().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(text);
         let spend = company.home.spend_by_project.get(&project.id);
         let header = div()
             .flex()

@@ -834,7 +834,7 @@ impl DiffView {
             .gap(px(6.0))
             .pl(px(44.0))
             .bg(rgb(0x121214))
-            .font_family(self.mono.clone())
+            .font_features(crate::tokens::fonts::numeric())
             .text_size(px(12.5))
             .text_color(theme.muted_foreground)
             .cursor_pointer()

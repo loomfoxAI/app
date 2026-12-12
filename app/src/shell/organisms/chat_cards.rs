@@ -238,7 +238,7 @@ impl Shell {
             .when(fox.is_some(), |this| {
                 this.child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI"))
             })
-            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(at)))
+            .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(clock(at)))
             .into_any_element();
         (face, line)
     }
@@ -307,7 +307,7 @@ impl Shell {
                         cx.notify();
                     }))
                     .child(fox_avatar(&hire.name, fox.and_then(|fox| fox.portrait.as_ref()), 34.0))
-                    .child(two_lines(title, line, self.mono.clone(), theme))
+                    .child(two_lines(title, line, theme))
                     .children(done.map(|(glyph, word)| glyph_badge(glyph, word, format!("ch-approval-{n}"), theme, cx)))
                     .child(details)
                     .children(hire_button)
@@ -336,7 +336,7 @@ impl Shell {
                 });
                 self.card_frame(asks, theme)
                     .child(crate::shell::atoms::logos::connector_mark(&ask.id, &name, 34.0))
-                    .child(two_lines(format!("Connect {name}"), line, self.mono.clone(), theme))
+                    .child(two_lines(format!("Connect {name}"), line, theme))
                     .children(done.map(|(glyph, word)| glyph_badge(glyph, word, format!("ch-approval-{n}"), theme, cx)))
                     .children(not_now)
                     .children(connect)
@@ -359,7 +359,7 @@ impl Shell {
                     )
                 });
                 self.card_frame(asks, theme)
-                    .child(two_lines(item.title.clone(), line, self.mono.clone(), theme))
+                    .child(two_lines(item.title.clone(), line, theme))
                     .children(done.map(|(glyph, word)| glyph_badge(glyph, word, format!("ch-approval-{n}"), theme, cx)))
                     .child(preview)
                     .children(approve)
@@ -401,7 +401,7 @@ impl Shell {
         Some(
             self.card_frame(false, theme)
                 .child(crate::shell::atoms::logos::connector_mark(&ask.id, &name, 34.0))
-                .child(two_lines(format!("{name} connected"), format!("by you · {fox}, {}", access_words(&ask.access)), self.mono.clone(), theme))
+                .child(two_lines(format!("{name} connected"), format!("by you · {fox}, {}", access_words(&ask.access)), theme))
                 .child(probed(
                     format!("ch-connected-permissions-{n}"),
                     Button::new(("ch-connected-permissions", n as usize), "Permissions")
@@ -437,7 +437,7 @@ impl Shell {
         let card = self
             .card_frame(false, theme)
             .child(fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 34.0))
-            .child(two_lines(format!("{name} joined the team"), parts.join(" · "), self.mono.clone(), theme))
+            .child(two_lines(format!("{name} joined the team"), parts.join(" · "), theme))
             .child(probed(
                 format!("ch-joined-profile-{n}"),
                 Button::new(("ch-joined-profile", n as usize), "Profile")
@@ -470,7 +470,6 @@ impl Shell {
     pub(in crate::shell) fn skills_post(&self, company: &CompanyView, post: &Post, changes: &[SkillChange], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let at = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
         let key = post.id.clone();
-        let mono = self.mono.clone();
         let chip = |text: String, gone: bool| {
             div()
                 .flex_none()
@@ -481,7 +480,6 @@ impl Shell {
                 .border_color(theme.border)
                 .bg(brand::panel())
                 .text_xs()
-                .font_family(mono.clone())
                 .text_color(if gone { theme.muted_foreground } else { theme.foreground })
                 .when(gone, |this| this.line_through())
                 .child(text)
@@ -547,7 +545,7 @@ impl Shell {
                                 .children(all.into_iter().take(shown).map(|(skill, gone)| chip(skill, gone)))
                                 .when(more > 0, |this| this.child(chip(format!("+{more}"), false).text_color(theme.muted_foreground))),
                         )
-                        .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((change.added.len() + change.removed.len()).to_string())),
+                        .child(div().flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child((change.added.len() + change.removed.len()).to_string())),
                 )
             })
             .collect();
@@ -645,7 +643,6 @@ impl Shell {
             .child(two_lines(
                 format!("{} is at {}% of this month’s budget", fox.name, budget.percent()),
                 budget_line(budget, &loomfox_core::usage::this_month()),
-                self.mono.clone(),
                 theme,
             ))
             .child(probed(
@@ -702,7 +699,7 @@ impl Shell {
             self.card_frame(false, theme)
                 .border_color(brand::failed().opacity(0.45))
                 .child(mark)
-                .child(two_lines(title, line, self.mono.clone(), theme))
+                .child(two_lines(title, line, theme))
                 .child(probed(
                     format!("ch-run-log-{n}"),
                     Button::new(("ch-run-log", n as usize), "Open log")
@@ -768,7 +765,6 @@ impl Shell {
             .map(|fox| fox.name.clone())
             .or_else(|| loomfox_core::approval::requester_words(&item.requested_by))
             .unwrap_or_else(|| item.requested_by.clone());
-        let mono = self.mono.clone();
         // A row of the key/value list: the key muted, the value beside it.
         let key_row = |key: &'static str, value: AnyElement| {
             div()
@@ -804,7 +800,7 @@ impl Shell {
         };
         let connectors: Vec<String> = if hire.connectors.is_empty() { fox.map(|fox| fox.connectors.clone()).unwrap_or_default() } else { hire.connectors.clone() };
         let chip = |text: String| {
-            div().px_2().py_0p5().rounded_md().border_1().border_color(theme.border).bg(brand::panel_raised()).text_xs().font_family(mono.clone()).child(text)
+            div().px_2().py_0p5().rounded_md().border_1().border_color(theme.border).bg(brand::panel_raised()).text_xs().child(text)
         };
         let name = hire.name.clone();
         let subtitle = match hire.role.trim() {
@@ -878,7 +874,6 @@ impl Shell {
                         div()
                             .id("ch-proposal-soul")
                             .text_xs()
-                            .font_family(mono.clone())
                             .text_color(brand::apricot())
                             .cursor_pointer()
                             .hover(|this| this.underline())
@@ -924,14 +919,14 @@ impl Shell {
 }
 
 /// A card's title over its mono line.
-fn two_lines(title: String, line: String, mono: SharedString, theme: &Theme) -> AnyElement {
+fn two_lines(title: String, line: String, theme: &Theme) -> AnyElement {
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-        .when(!line.is_empty(), |this| this.child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).truncate().child(line)))
+        .when(!line.is_empty(), |this| this.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line)))
         .into_any_element()
 }
 

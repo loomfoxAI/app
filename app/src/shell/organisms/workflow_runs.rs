@@ -261,7 +261,6 @@ impl Shell {
         if id.is_empty() {
             return None;
         }
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let runs = company.workflow_runs.get(id).cloned().unwrap_or_default();
         let steps = self.wf.draft.steps.len();
         let rows = runs.iter().take(5).enumerate().map(|(ix, run)| {
@@ -286,7 +285,7 @@ impl Shell {
                     .gap_0p5()
                     .py_1()
                     .child(div().text_sm().text_color(color).child(run_line(run, steps, company)))
-                    .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(when)),
+                    .child(div().font_features(crate::tokens::fonts::numeric()).text_xs().text_color(theme.muted_foreground).child(when)),
             )
         });
         let body = panel(theme)

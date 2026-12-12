@@ -88,7 +88,6 @@ impl Shell {
                     probed("discovery-approve", pill_button("discovery-approve", label.into(), false, cx.listener(|this, _, _, cx| this.approve_team(cx))))
                 }))
         };
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let header = div()
             .flex_none()
             .flex()
@@ -107,7 +106,7 @@ impl Shell {
                     .items_baseline()
                     .gap_3()
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Discovery"))
-                    .child(div().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("Your first project · lead: {lead}"))),
+                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(format!("Your first project · lead: {lead}"))),
             )
             .child(actions);
 

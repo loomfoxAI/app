@@ -525,7 +525,7 @@ impl RenderOnce for Modal {
 
             let swipeable = swipe.is_some() && placement != ModalPlacement::Center;
             let press = state.clone();
-            let panel = div()
+            let panel = crate::ui::popover::ui_font(div())
                 .occlude()
                 .track_focus(&focus)
                 .when(swipeable, |this| {

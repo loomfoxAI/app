@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::workflow::{self, Offer, Step, When, Who, Workflow};
 
 use crate::data::CompanyView;
@@ -670,7 +670,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap_3()
-            .child(div().font_family(crate::tokens::fonts::mono(cx)).text_xs().text_color(theme.muted_foreground).child(if saved { "Saved" } else { "Not saved yet" }))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(if saved { "Saved" } else { "Not saved yet" }))
             .child(probed(
                 "wf-cancel",
                 Button::new("wf-cancel", "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.wf_cancel(cx))),
@@ -774,7 +774,6 @@ impl Shell {
             }),
         };
         let who = self.hire_writer().ok().map(|writer| writer.who);
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let status = match (&self.wf.busy, &self.wf.gen_error) {
             (Some(busy), _) => Some(probed("wf-busy", div().text_sm().text_color(brand::apricot()).child(busy.clone()))),
             (None, Some(error)) => Some(probed(
@@ -802,7 +801,7 @@ impl Shell {
                     .items_center()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Describe it"))
                     .child(div().flex_1())
-                    .child(div().font_family(mono).text_xs().text_color(theme.muted_foreground).child("↵ to generate · ⇧↵ new line")),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("↵ to generate · ⇧↵ new line")),
             )
             .child(prompt_input("wf-describe", &self.wf.describe, who, self.wf.busy.is_some(), actions, theme, cx))
             .children(status)

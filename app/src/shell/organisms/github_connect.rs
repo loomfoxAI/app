@@ -436,7 +436,7 @@ impl Shell {
                     .border_color(theme.border)
                     .child(div().flex_none().size(px(7.0)).rounded_full().bg(brand::ready()))
                     .child(div().text_sm().child("Found a GitHub sign-in on this Mac"))
-                    .child(div().flex_1().min_w_0().truncate().font_family(self.mono.clone()).text_size(px(12.5)).text_color(theme.muted_foreground).child(format!("(gh · {login})")))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(format!("(gh · {login})")))
                     .child(probed(
                         "clone-use-it",
                         button("clone-use-it", "Use it", false, None).on_click(cx.listener(|this, _, _, cx| this.use_gh_sign_in(cx))),

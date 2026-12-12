@@ -8,7 +8,7 @@ use crate::data::{CompanyView, FoxView};
 use crate::shell::Shell;
 use crate::shell::molecules::foxes::fox_avatar;
 use crate::shell::templates::companies::{budget_raise, dollars, over_budget};
-use crate::tokens::brand;
+use crate::tokens::{brand, fonts};
 use crate::tokens::icons::{CHEVRON_DOWN, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::input::TextInput;
@@ -138,7 +138,6 @@ impl Shell {
     pub(in crate::shell) fn token_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let plans = self.plans_segment(theme, cx);
         let Some(company) = self.current_company() else { return div() };
-        let mono = self.mono.clone();
         let bots = self.bot_budgets();
         let rule = || div().flex_none().w(px(1.0)).h(px(16.0)).bg(theme.border);
         // The company: this month's spend, against its budget when it has one.
@@ -185,7 +184,7 @@ impl Shell {
             .items_center()
             .gap(px(18.0))
             .px_4()
-            .font_family(mono)
+            .font_features(fonts::numeric())
             .text_size(px(11.5))
             .text_color(theme.muted_foreground)
             .whitespace_nowrap()
@@ -236,7 +235,6 @@ impl Shell {
 
     fn budgets_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
-        let mono = self.mono.clone();
         let query = self.budgets.query.read(cx).text().to_lowercase();
         let all = self.bot_budgets();
         let total = all.len();
@@ -257,7 +255,7 @@ impl Shell {
             .text_xs()
             .child(div().w(px(70.0)).text_color(theme.muted_foreground).child("Company"))
             .when_some(limit, |this, limit| this.child(meter(150.0, (spend / limit) as f32, brand::fox_orange())))
-            .child(div().font_family(mono.clone()).text_color(theme.foreground).child(match limit {
+            .child(div().font_features(fonts::numeric()).text_color(theme.foreground).child(match limit {
                 Some(limit) => format!("{} / {}", dollars(spend), dollars(limit)),
                 None => dollars(spend),
             }))
@@ -314,13 +312,12 @@ impl Shell {
         if list.is_empty() {
             list.push(div().py_4().text_sm().text_color(theme.muted_foreground).child("No bot by that name.").into_any_element());
         }
-        // The footer is set in mono and on one line; the sheet is neither.
+        // The footer is on one line; the sheet isn't.
         div()
             .flex()
             .flex_col()
             .gap_3()
             .p(px(14.0))
-            .font_family(crate::tokens::fonts::SANS)
             .text_size(px(14.0))
             .whitespace_normal()
             .child(
@@ -331,7 +328,7 @@ impl Shell {
                     .child(div().font_weight(FontWeight::BOLD).text_color(brand::done()).child("Bot budgets"))
                     .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{month}, this month")))
                     .child(div().flex_1())
-                    .child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).child(format!("{total} bots"))),
+                    .child(div().text_xs().font_features(fonts::numeric()).text_color(theme.muted_foreground).child(format!("{total} bots"))),
             )
             .child(company_row)
             .child(controls)
@@ -407,7 +404,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .whitespace_nowrap()
-                    .font_family(self.mono.clone())
+                    .font_features(fonts::numeric())
                     .text_xs()
                     .text_color(if raise { brand::fox_orange() } else { theme.muted_foreground })
                     .child(if bot.limit.is_some() { amounts(bot) } else { format!("{} · no budget", dollars(bot.used)) }),

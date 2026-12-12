@@ -476,7 +476,7 @@ fn panel(colors: MenuColors, radius: Pixels, shadow_lg: bool, new_york: bool) ->
     } else {
         shadows.extend([shadow(4.0, 6.0, -1.0, black), shadow(2.0, 4.0, -2.0, black)]);
     }
-    div()
+    crate::ui::popover::ui_font(div())
         .rounded(radius)
         .bg(colors.popover)
         .text_color(colors.popover_fg)

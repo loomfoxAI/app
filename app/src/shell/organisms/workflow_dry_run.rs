@@ -2,7 +2,7 @@
 //! sandbox ([`loomfox_core::notes_skill`]), and says what each step would do this time. Nothing
 //! is started, sent or written; the card shows the report and what it cost.
 
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::workflow::{self, DryRun};
 
 use crate::shell::Shell;
@@ -104,7 +104,6 @@ impl Shell {
     /// The dry run's card: who is reading, or the report per step with its cost, or why not.
     pub(in crate::shell) fn wf_dry_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dry = self.wf.dry.as_ref()?;
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let close = probed(
             "wf-dry-close",
             div()
@@ -123,7 +122,7 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-                .children(aside.map(|aside| probed("wf-dry-cost", div().font_family(mono.clone()).text_xs().text_color(brand::apricot()).child(aside))))
+                .children(aside.map(|aside| probed("wf-dry-cost", div().font_features(crate::tokens::fonts::numeric()).text_xs().text_color(brand::apricot()).child(aside))))
                 .child(close)
         };
         let body = match dry {
@@ -164,7 +163,7 @@ impl Shell {
                             .min_w_0()
                             .flex()
                             .gap_3()
-                            .child(step_number(ix + 1, false, 20.0, mono.clone()))
+                            .child(step_number(ix + 1, false, 20.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -185,7 +184,7 @@ impl Shell {
                     .when(!report.notes.is_empty(), |this| {
                         this.child(probed("wf-dry-notes", div().text_sm().text_color(brand::apricot()).child(report.notes.clone())))
                     })
-                    .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child("Nothing was started, sent or written."))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("Nothing was started, sent or written."))
             },
         };
         let running = matches!(dry, Dry::Running(_));

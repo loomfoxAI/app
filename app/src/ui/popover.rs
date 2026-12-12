@@ -120,6 +120,13 @@ pub fn return_focus(open: bool, trigger: &FocusHandle, window: &mut Window, cx: 
     }
 }
 
+/// Starts an overlay's surface in the UI font. Deferred content keeps the text style of where
+/// it sits in the tree, so a popover, menu, tooltip or dialog opened from code-font text would
+/// otherwise draw in the code font too.
+pub fn ui_font<E: Styled>(surface: E) -> E {
+    surface.font_family(crate::tokens::fonts::SANS)
+}
+
 /// How far content travels in from its trigger as it opens, like shadcn's `slide-in-from-*-2`.
 pub const SLIDE_IN: Pixels = px(8.0);
 /// GPUI can't scale an element, so `zoom-in-95` / `zoom-out-95` are drawn as the content's
@@ -458,7 +465,7 @@ impl RenderOnce for Popover {
             let close = on_open_change.clone();
             let escape = on_open_change.clone();
             // Content animating out no longer blocks the page or answers to the pointer.
-            let panel = div()
+            let panel = ui_font(div())
                 .when(open, |this| this.occlude())
                 .track_focus(&focus)
                 .w(self.width)
@@ -576,5 +583,27 @@ impl PopoverDescription {
 impl RenderOnce for PopoverDescription {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         div().text_color(cx.theme().muted_foreground).child(self.text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Styled, div};
+
+    #[test]
+    fn overlays_start_in_the_ui_font() {
+        // Even under a parent set in the code font (the status bar once was).
+        let mut surface = super::ui_font(div().font_family("JetBrains Mono"));
+        let family = surface.text_style().font_family.clone();
+        assert_eq!(family.as_deref(), Some(crate::tokens::fonts::SANS));
+        // Every overlay root goes through it.
+        for (name, source) in [
+            ("popover", include_str!("popover.rs")),
+            ("dropdown_menu", include_str!("dropdown_menu.rs")),
+            ("tooltip", include_str!("tooltip.rs")),
+            ("dialog", include_str!("dialog.rs")),
+        ] {
+            assert!(source.contains(concat!("ui_font", "(div())")), "{name} draws an overlay without ui_font");
+        }
     }
 }

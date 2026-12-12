@@ -410,7 +410,6 @@ impl Shell {
     /// The conversation: the messages, quick replies under the lead's last one, what is going on,
     /// and the box to write in. `narrow` is the side panel on a channel page.
     pub(in crate::shell) fn direct_chat(&self, lead: &FoxView, narrow: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
         let last = dm.turns.len().saturating_sub(1);
         let mut rows: Vec<AnyElement> = dm
@@ -460,7 +459,7 @@ impl Shell {
                                         .gap_2()
                                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
                                         .when(turn.drafted, |this| {
-                                            this.child(div().text_xs().font_family(mono.clone()).text_color(brand::apricot()).child("updated the draft"))
+                                            this.child(div().text_xs().text_color(brand::apricot()).child("updated the draft"))
                                         }),
                                 )
                                 .child(div().w_full().min_w_0().text_sm().line_height(px(21.0)).child(crate::shell::organisms::selectable_text::text(
@@ -597,7 +596,6 @@ impl Shell {
     /// The draft as it stands: not saved yet, its steps (those the last reply changed marked),
     /// and Open in editor, Dry run and Create.
     pub(in crate::shell) fn direct_draft_panel(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
         // The draft's heading: its name, then whether it is saved, in a line under it.
         let note = match &dm.draft {
@@ -733,7 +731,7 @@ impl Shell {
                         .border_1()
                         .when(changed, |this| this.border_dashed().border_color(brand::fox_orange()))
                         .when(!changed, |this| this.border_color(theme.border))
-                        .child(div().flex_none().w(px(14.0)).pt_0p5().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((ix + 1).to_string()))
+                        .child(div().flex_none().w(px(14.0)).pt_0p5().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child((ix + 1).to_string()))
                         .children(face.map(|face| div().flex_none().child(face)))
                         .child(
                             div().flex_1().min_w_0().flex().flex_col().gap_0p5().child(title).child(
@@ -856,7 +854,7 @@ impl Shell {
             .child(add)
             .children(budget)
             .children(dm.step_error.clone().map(|error| probed("dm-step-error", div().text_xs().text_color(brand::fox_orange()).child(error))))
-            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
                 "Click a step to rename it or its bot to change who does it. Open in editor shows this draft on the New workflow page.",
             ))
             .child(actions)

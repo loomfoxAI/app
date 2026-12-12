@@ -4,7 +4,7 @@
 //! progress, and the run's steps with the approval it waits on); and a saved workflow's This
 //! run, Past runs and settings cards (the WorkflowDetail boards).
 
-use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Status as Decision};
 use loomfox_core::workflow::{Step, When, Who, Workflow};
 use loomfox_core::workflow_run::{self, Run, Status, StepRun, StepState};
@@ -212,8 +212,8 @@ fn step_cost(step: Option<&StepRun>, company: &CompanyView) -> Option<f64> {
 }
 
 /// A run step's marker: a check when done, the step's number while on it or before.
-fn step_dot(n: usize, state: StepState, theme: &Theme, mono: SharedString) -> Div {
-    let base = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center().text_size(px(10.0)).font_family(mono);
+fn step_dot(n: usize, state: StepState, theme: &Theme) -> Div {
+    let base = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center().text_size(px(10.0)).font_features(crate::tokens::fonts::numeric());
     // The task-state token's colour: amber working, orange needs you or stopped, red failed,
     // warm white done, grey paused and queued.
     let color = step_glyph(state).tint();
@@ -664,7 +664,6 @@ impl Shell {
         approval: Option<&Approval>,
         compact: bool,
         theme: &Theme,
-        mono: SharedString,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -749,7 +748,7 @@ impl Shell {
                     .items_start()
                     .gap_3()
                     .py(px(if compact { 6.0 } else { 8.0 }))
-                    .child(step_dot(ix + 1, state, theme, mono.clone()))
+                    .child(step_dot(ix + 1, state, theme))
                     .child(
                         div()
                             .flex_1()
@@ -902,7 +901,6 @@ impl Shell {
 
     /// The right side while a saved workflow is read: This run, Past runs, Settings.
     pub(in crate::shell) fn wf_view_cards(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let draft = &self.wf.draft;
         let runs = company.workflow_runs.get(&draft.id).map(Vec::as_slice).unwrap_or_default();
         let now = loomfox_core::time::now_secs();
@@ -924,11 +922,11 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(format!("This run · #{number}")))
-                            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(started)),
+                            .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(started)),
                     )
                     .child(div().text_sm().text_color(theme.muted_foreground).child(origin))
                     .when(!run.reason.is_empty(), |this| this.child(div().text_sm().text_color(status_color(run.status, theme)).child(run.reason.clone())))
-                    .child(self.wf_run_steps(company, draft, run, approval, true, theme, mono.clone(), window, cx))
+                    .child(self.wf_run_steps(company, draft, run, approval, true, theme, window, cx))
             },
         };
         out.push(probed("wf-this-run", div().w_full().child(this_run)));
@@ -955,9 +953,9 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .py_1()
-                    .child(div().w(px(36.0)).flex_none().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("#{number}")))
+                    .child(div().w(px(36.0)).flex_none().text_sm().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(format!("#{number}")))
                     .child(div().flex_1().min_w_0().text_sm().text_color(if run.status == Status::Done { theme.foreground } else { status_color(run.status, theme) }).child(line))
-                    .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
+                    .child(div().flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(when))
             });
             // All lists every run here; Fewer goes back to the latest few.
             let all = (runs.len() - 1 > PAST_RUNS).then(|| {
@@ -1009,7 +1007,6 @@ impl Shell {
     /// The step list while a saved workflow is read: each step with its taker, the latest run's
     /// state and cost, and who it hands off to.
     pub(in crate::shell) fn wf_view_step_list(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let draft = &self.wf.draft;
         let runs = company.workflow_runs.get(&draft.id).map(Vec::as_slice).unwrap_or_default();
         let run = runs.first().filter(|run| !run.status.finished()).or(runs.first());
@@ -1062,7 +1059,7 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap_3()
-                    .child(div().pt(px(18.0)).child(step_number(ix + 1, on, 22.0, mono.clone())))
+                    .child(div().pt(px(18.0)).child(step_number(ix + 1, on, 22.0)))
                     .child(
                         div()
                             .flex_1()
@@ -1084,7 +1081,7 @@ impl Shell {
                                     .flex_col()
                                     .gap_0p5()
                                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(step.title.clone()))
-                                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(who))
+                                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(who))
                                     .child(
                                         div()
                                             .flex()
@@ -1101,8 +1098,8 @@ impl Shell {
                                     .flex_col()
                                     .items_end()
                                     .gap_1()
-                                    .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
-                                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(next)),
+                                    .child(div().text_sm().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(cost))
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(next)),
                             )
                             .children(stop),
                     ),

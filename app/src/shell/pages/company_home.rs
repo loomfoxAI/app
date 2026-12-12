@@ -611,7 +611,6 @@ impl Shell {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .font_family(self.mono.clone())
                                 .text_size(px(12.0))
                                 .text_color(if drafting { brand::apricot() } else { state.text_color(theme) })
                                 // The task-state token's shape and word.

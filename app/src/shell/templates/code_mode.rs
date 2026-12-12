@@ -301,7 +301,7 @@ impl Shell {
                         div()
                             .flex()
                             .gap_1p5()
-                            .font_family(self.mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .text_size(px(12.0))
                             .child(div().text_color(brand::success()).child(format!("+{added}")))
                             .child(div().text_color(brand::failed()).child(format!("−{removed}"))),
