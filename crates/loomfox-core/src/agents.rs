@@ -127,6 +127,169 @@ impl AgentsFile {
     }
 }
 
+/// What an agent CLI can be handed, and how: the catalog fills one per built-in agent from that
+/// CLI's own flags, and every launch, one-shot call and page reads it instead of the agent's id.
+/// A custom agent from `agents.toml` gets [`Caps::default`]: no flags, its worker's
+/// instructions said with its first prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// The flag that picks a model (`--model`, `-m`). None: the model can't be set from Loomfox.
+    pub model_flag: Option<&'static str>,
+    /// Models the bot page offers, as (value, label); `""` is the agent's own default. Empty with
+    /// a [`Self::model_flag`]: the model is typed in.
+    pub models: &'static [(&'static str, &'static str)],
+    /// When a worker has no model of its own, `agents.toml`'s model for this agent (Settings ›
+    /// Agents). For Codex, whose interactive CLI always reads the user's config.
+    pub globe_model: bool,
+    pub instructions: Instructions,
+    pub mcp: Mcp,
+    /// The worker's skills load as a Claude Code plugin (`--plugin-dir`). Otherwise they are
+    /// listed in its instructions, by path.
+    pub skills_plugin: bool,
+    /// Starts clean (Claude Code's `--setting-sources project,local`, `--strict-mcp-config`,
+    /// your permissions carried) unless the worker uses your own setup.
+    pub clean_settings: bool,
+    /// How a one-shot call (Hire's Generate, the CEO's drafts) is made, if it can be.
+    pub one_shot: OneShot,
+    /// A one-shot run can be held to reading one folder and nothing else (skills in notes, a
+    /// workflow's dry run).
+    pub read_only_run: bool,
+    /// Its own folder under the home folder, and the variable that moves it.
+    pub home: Option<AgentHome>,
+}
+
+/// How a session gets the worker's instructions (soul, instructions, connectors' access, skills).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Instructions {
+    /// A flag that appends text to the system prompt (`--append-system-prompt`, Grok's `--rules`).
+    AppendFlag(&'static str),
+    /// Codex's `-c developer_instructions=…`.
+    CodexDeveloper,
+    /// No flag: said first, with its first prompt (typed in or passed as an argument).
+    #[default]
+    FirstPrompt,
+}
+
+/// How a session gets the worker's connectors as MCP servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mcp {
+    /// `--mcp-config <file>` with Claude Code's `{"mcpServers": …}`.
+    ClaudeConfig,
+    /// Codex's `-c mcp_servers.<id>.…` overrides.
+    CodexOverrides,
+    /// The CLI takes no MCP servers on its command line: its connectors don't reach it.
+    #[default]
+    None,
+}
+
+/// How a one-shot call is made: its arguments before a prompt sent on stdin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OneShot {
+    /// `claude -p`.
+    Claude,
+    /// `codex exec`.
+    Codex,
+    #[default]
+    None,
+}
+
+/// An agent's own folder: `$env` when that is set, else `{home}/{dir}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentHome {
+    pub env: &'static str,
+    pub dir: &'static str,
+}
+
+/// Claude Code's folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub const CLAUDE_HOME: AgentHome = AgentHome { env: "CLAUDE_CONFIG_DIR", dir: ".claude" };
+/// Codex's folder: `CODEX_HOME`, else `~/.codex`.
+pub const CODEX_HOME: AgentHome = AgentHome { env: "CODEX_HOME", dir: ".codex" };
+
+impl AgentHome {
+    /// The folder for `home`, from this process's environment: the variable when it names an
+    /// absolute folder inside `home` (so a test's scratch home never leads to the user's own
+    /// files), else `{home}/{dir}`.
+    pub fn resolve(&self, home: &Path) -> PathBuf {
+        let value = std::env::var_os(self.env).map(PathBuf::from).filter(|dir| dir.starts_with(home));
+        self.resolve_with(home, value)
+    }
+
+    /// The folder for `home`, given the variable's value as the person's shell sets it: that
+    /// folder when it is absolute, else `{home}/{dir}`.
+    pub fn resolve_with(&self, home: &Path, value: Option<PathBuf>) -> PathBuf {
+        match value {
+            Some(dir) if dir.is_absolute() => dir,
+            _ => home.join(self.dir),
+        }
+    }
+}
+
+/// Claude Code's folder under `home`.
+pub fn claude_home(home: &Path) -> PathBuf {
+    CLAUDE_HOME.resolve(home)
+}
+
+/// Codex's folder under `home`.
+pub fn codex_home(home: &Path) -> PathBuf {
+    CODEX_HOME.resolve(home)
+}
+
+/// Claude Code (and Claude Agent Teams, the same CLI).
+pub const CLAUDE: Caps = Caps {
+    model_flag: Some("--model"),
+    models: &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
+    globe_model: false,
+    instructions: Instructions::AppendFlag("--append-system-prompt"),
+    mcp: Mcp::ClaudeConfig,
+    skills_plugin: true,
+    clean_settings: true,
+    one_shot: OneShot::Claude,
+    read_only_run: true,
+    home: Some(CLAUDE_HOME),
+};
+
+/// Codex: `-m`, `-c developer_instructions`, `-c mcp_servers.…`, `codex exec`. Its read-only
+/// sandbox can't be held to one folder, so it does no read-only runs.
+pub const CODEX: Caps = Caps {
+    model_flag: Some("-m"),
+    models: &[],
+    globe_model: true,
+    instructions: Instructions::CodexDeveloper,
+    mcp: Mcp::CodexOverrides,
+    skills_plugin: false,
+    clean_settings: false,
+    one_shot: OneShot::Codex,
+    read_only_run: false,
+    home: Some(CODEX_HOME),
+};
+
+/// Gemini CLI (`gemini --help`, 0.72.0): `-m, --model`. No system-prompt or MCP flag (servers
+/// only through `gemini mcp` and its settings files), so its instructions come with the first
+/// prompt, as Paperclip's gemini adapter does.
+pub const GEMINI: Caps = Caps { model_flag: Some("-m"), ..NONE };
+
+/// Cursor Agent (`cursor-agent --help`, 2026.01.23): `--model`. No system-prompt or MCP flag
+/// (servers only through `cursor-agent mcp`), so the first prompt, as Paperclip's cursor adapter.
+pub const CURSOR: Caps = Caps { model_flag: Some("--model"), ..NONE };
+
+/// Grok (`grok --help`, 1.0.89): `-m, --model` and `--rules` ("Extra rules to append to the
+/// system prompt"). No MCP flag (servers only through `grok mcp`).
+pub const GROK: Caps = Caps { model_flag: Some("-m"), instructions: Instructions::AppendFlag("--rules"), ..NONE };
+
+/// Nothing known: no flags; instructions with the first prompt.
+pub const NONE: Caps = Caps {
+    model_flag: None,
+    models: &[],
+    globe_model: false,
+    instructions: Instructions::FirstPrompt,
+    mcp: Mcp::None,
+    skills_plugin: false,
+    clean_settings: false,
+    one_shot: OneShot::None,
+    read_only_run: false,
+    home: None,
+};
+
 /// An id for a custom agent from its name: lowercase letters and digits joined by `-`.
 pub fn agent_id(name: &str) -> String {
     let mut id = String::new();
@@ -189,6 +352,14 @@ mod tests {
         let path = AgentsFile::path(dir.path());
         std::fs::write(&path, "[[agent]\n").unwrap();
         assert!(AgentsFile::load(&path).is_err());
+    }
+
+    #[test]
+    fn agent_homes_follow_their_variable() {
+        let home = Path::new("/home/me");
+        assert_eq!(CLAUDE_HOME.resolve_with(home, None), Path::new("/home/me/.claude"));
+        assert_eq!(CODEX_HOME.resolve_with(home, Some("/data/codex".into())), Path::new("/data/codex"));
+        assert_eq!(CODEX_HOME.resolve_with(home, Some("relative".into())), Path::new("/home/me/.codex"));
     }
 
     #[test]

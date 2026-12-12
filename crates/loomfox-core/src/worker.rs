@@ -398,10 +398,11 @@ pub struct Carried {
 /// The modes Claude Code knows, less `bypassPermissions`, which never carries into a clean worker.
 const CARRIED_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "dontAsk"];
 
-/// [`Carried`] from your settings under `home`. No file: nothing to carry, `default`.
+/// [`Carried`] from your settings under `home` (in Claude Code's folder there,
+/// [`crate::agents::claude_home`]). No file: nothing to carry, `default`.
 pub fn carried(home: &Path) -> Carried {
     let nothing = |unreadable| Carried { settings: json!({}), mode: "default".into(), unreadable };
-    let path = home.join(".claude/settings.json");
+    let path = crate::agents::claude_home(home).join("settings.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return nothing(false),
@@ -753,10 +754,10 @@ fn is_worktree_of(folder: &Path, repo: &Path) -> bool {
         .any(|tree| tree.path.real_path().ok().as_deref() == Some(folder))
 }
 
-/// Settings › Agents' "Default model for Codex workers", from the company's globe agents.toml.
-pub fn codex_default_model(company: &Path) -> Option<String> {
+/// Settings › Agents' "Default model for <agent> workers", from the company's globe agents.toml.
+pub fn globe_model(company: &Path, agent: &str) -> Option<String> {
     let globe = company.parent()?.parent()?;
-    crate::agents::AgentsFile::load(&crate::agents::AgentsFile::path(globe)).ok()?.worker_model("codex")
+    crate::agents::AgentsFile::load(&crate::agents::AgentsFile::path(globe)).ok()?.worker_model(agent)
 }
 
 /// What every worker session is told before its soul: that it is a Loomfox worker, and that its
@@ -797,14 +798,46 @@ pub fn bundled_skills(home: Option<&Path>, agent: &str, dir: &Path, have: &[crat
     Ok(out)
 }
 
-/// What a session for worker `id` running agent `agent` starts with, before its own arguments:
-/// the worker's model, its instructions (with its connectors' access levels), its connectors'
-/// servers and its skills ([`crate::session_skills`]). Claude Code gets `--model`,
-/// `--append-system-prompt`, `--mcp-config` (a file written in `dir`) and, given `session`
-/// (the host's skills scratch and the session's id), `--plugin-dir` with the worker's skills;
-/// Codex gets `-m`, `-c mcp_servers.…` overrides and its instructions with an index of its
-/// skills as `developer_instructions`. Other agents get nothing.
-pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: Option<(&Path, &str)>) -> Result<Vec<String>, String> {
+/// What a session for worker `id` adds before its own arguments and first prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionSetup {
+    /// Arguments before the agent's own.
+    pub args: Vec<String>,
+    /// The worker's instructions, for an agent with no flag for them
+    /// ([`crate::agents::Instructions::FirstPrompt`]): said first, before its first prompt.
+    pub preface: Option<String>,
+}
+
+impl SessionSetup {
+    /// The first prompt with [`Self::preface`] before it; the preface alone when there is none.
+    pub fn prompt(&self, prompt: Option<String>) -> Option<String> {
+        let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
+        match (&self.preface, prompt) {
+            (Some(preface), Some(prompt)) => Some(format!("{preface}\n\n{prompt}")),
+            (Some(preface), None) => Some(preface.clone()),
+            (None, prompt) => prompt,
+        }
+    }
+}
+
+/// What a session for worker `id` running agent `agent` (with `caps`, its catalog entry's)
+/// starts with: the worker's model, its instructions (with its connectors' access levels), its
+/// connectors' servers and its skills ([`crate::session_skills`]), each the way `caps` says the
+/// agent takes it. Claude Code gets `--model`, `--append-system-prompt`, `--mcp-config` (a file
+/// written in `dir`) and, given `session` (the host's skills scratch and the session's id),
+/// `--plugin-dir` with the worker's skills; Codex gets `-m`, `-c mcp_servers.…` overrides and
+/// its instructions with an index of its skills as `developer_instructions`. An agent with no
+/// flag for instructions gets them, with the index, as [`SessionSetup::preface`]; one with no
+/// MCP flag gets no servers.
+pub fn session_args(
+    company: &Path,
+    id: &str,
+    agent: &str,
+    caps: &crate::agents::Caps,
+    dir: &Path,
+    session: Option<(&Path, &str)>,
+) -> Result<SessionSetup, String> {
+    use crate::agents::{Instructions, Mcp};
     let settings = settings(company, id)?;
     let mut skills = crate::session_skills::of_worker(company, id);
     // Unit tests never look at the real home's skills.
@@ -829,30 +862,41 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
         .map(|model| model.trim().to_string())
         .filter(|model| !model.is_empty());
     let mut args = Vec::new();
-    match agent {
-        "claude" => {
-            if let Some(model) = &model {
-                args.extend(["--model".to_string(), model.clone()]);
-            }
-            // Clean (the default): none of your user-level setup (plugins, hooks, statusline, MCP
-            // servers); the project's and Loomfox's own (skills, connectors, hooks) still load.
-            if !settings.use_user_setup {
-                args.extend(["--setting-sources".to_string(), "project,local".to_string(), "--strict-mcp-config".to_string()]);
-                // Unit tests never read the real home's settings.
-                let user_home = if cfg!(test) { None } else { crate::platform::home().map(PathBuf::from) };
-                let carried = user_home.as_deref().map(carried).unwrap_or_else(|| Carried {
-                    settings: json!({}),
-                    mode: "default".into(),
-                    unreadable: false,
-                });
-                args.extend(["--permission-mode".to_string(), carried.mode]);
-                // The host merges Loomfox's hooks into this one --settings (deny wins).
-                args.extend(["--settings".to_string(), carried.settings.to_string()]);
-            }
-            // Claude Code loads the skills as a plugin (below), so its prompt has no index.
-            let prompt = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, &ask_first, ""));
-            args.push("--append-system-prompt".into());
-            args.push(prompt);
+    // Codex's interactive CLI reads the user's ~/.codex/config.toml, whose model may not start
+    // for this account: a model of Loomfox's choosing when there is one.
+    let model = model.or_else(|| caps.globe_model.then(|| globe_model(company, agent)).flatten());
+    if let (Some(flag), Some(model)) = (caps.model_flag, &model) {
+        args.extend([flag.to_string(), model.clone()]);
+    }
+    // Clean (the default): none of your user-level setup (plugins, hooks, statusline, MCP
+    // servers); the project's and Loomfox's own (skills, connectors, hooks) still load.
+    if caps.clean_settings && !settings.use_user_setup {
+        args.extend(["--setting-sources".to_string(), "project,local".to_string(), "--strict-mcp-config".to_string()]);
+        // Unit tests never read the real home's settings.
+        let user_home = if cfg!(test) { None } else { crate::platform::home().map(PathBuf::from) };
+        let carried = user_home.as_deref().map(carried).unwrap_or_else(|| Carried {
+            settings: json!({}),
+            mode: "default".into(),
+            unreadable: false,
+        });
+        args.extend(["--permission-mode".to_string(), carried.mode]);
+        // The host merges Loomfox's hooks into this one --settings (deny wins).
+        args.extend(["--settings".to_string(), carried.settings.to_string()]);
+    }
+    // An agent that loads the skills as a plugin (below) needs no index in its prompt.
+    let index = if caps.skills_plugin { String::new() } else { crate::session_skills::index(&skills) };
+    let instructions = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, &ask_first, &index));
+    let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
+    let mut preface = None;
+    match caps.instructions {
+        Instructions::AppendFlag(flag) => args.extend([flag.to_string(), instructions]),
+        Instructions::CodexDeveloper => {
+            args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
+        },
+        Instructions::FirstPrompt => preface = Some(instructions),
+    }
+    match caps.mcp {
+        Mcp::ClaudeConfig => {
             let servers: serde_json::Map<String, serde_json::Value> = connectors
                 .iter()
                 .filter_map(|(connector, level)| {
@@ -892,31 +936,8 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                 args.push("--mcp-config".into());
                 args.push(path.to_string_lossy().into_owned());
             }
-            if let Some((scratch, session)) = session
-                && let Some(plugin) = crate::session_skills::plugin(scratch, id, session, &skills)?
-            {
-                args.push("--plugin-dir".into());
-                args.push(plugin.to_string_lossy().into_owned());
-            }
         },
-        "codex" => {
-            // Always a model of Loomfox's choosing when there is one: interactive Codex reads
-            // the user's ~/.codex/config.toml, whose model may not start for this account.
-            if let Some(model) = model.clone().or_else(|| codex_default_model(company)) {
-                args.extend(["-m".to_string(), model]);
-            }
-            let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
-            // Codex has no flag for a system prompt or for skills: both go in as its
-            // developer instructions.
-            let instructions =
-                with_preamble(system_prompt(
-                    &settings.soul,
-                    &settings.instructions,
-                    &read_only,
-                    &ask_first,
-                    &crate::session_skills::index(&skills),
-                ));
-            args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
+        Mcp::CodexOverrides => {
             for (connector, level) in &connectors {
                 let key = format!("mcp_servers.{}", connector.id);
                 match connector.server() {
@@ -948,15 +969,40 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                 }
             }
         },
-        _ => {},
+        Mcp::None => {},
     }
-    Ok(args)
+    if caps.skills_plugin
+        && let Some((scratch, session)) = session
+        && let Some(plugin) = crate::session_skills::plugin(scratch, id, session, &skills)?
+    {
+        args.push("--plugin-dir".into());
+        args.push(plugin.to_string_lossy().into_owned());
+    }
+    Ok(SessionSetup { args, preface })
 }
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fox::{NewFox, create_fox};
+
+    /// The catalog's capabilities for the built-ins these tests start.
+    fn caps(agent: &str) -> crate::agents::Caps {
+        match agent {
+            "claude" | "claude-teams" => crate::agents::CLAUDE,
+            "codex" => crate::agents::CODEX,
+            "gemini" => crate::agents::GEMINI,
+            "cursor-agent" => crate::agents::CURSOR,
+            "grok" => crate::agents::GROK,
+            _ => crate::agents::NONE,
+        }
+    }
+
+    /// [`session_args`]' arguments for `agent`, with its built-in capabilities.
+    fn setup_args(co: &Path, id: &str, agent: &str, dir: &Path, session: Option<(&Path, &str)>) -> Result<Vec<String>, String> {
+        session_args(co, id, agent, &caps(agent), dir, session).map(|setup| setup.args)
+    }
 
     fn company() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -974,19 +1020,19 @@ mod tests {
         let has = |args: &[String], words: &[&str]| args.windows(words.len()).any(|w| w.iter().zip(words).all(|(a, b)| a == b));
         // Absent in fox.toml: clean.
         assert!(!settings(&co, "fern").unwrap().use_user_setup);
-        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &out, None).unwrap();
         assert!(has(&args, &clean), "{args:?}");
         // On: your full setup, as before.
         set_use_user_setup(&co, "fern", true).unwrap();
         assert!(std::fs::read_to_string(co.join("foxes/fern/fox.toml")).unwrap().contains("use_user_setup = true"));
-        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &out, None).unwrap();
         assert!(
             !args.iter().any(|a| a == "--setting-sources" || a == "--strict-mcp-config" || a == "--permission-mode" || a == "--settings"),
             "{args:?}"
         );
         // Codex is never touched by it.
         set_use_user_setup(&co, "fern", false).unwrap();
-        let codex = session_args(&co, "fern", "codex", &out, None).unwrap();
+        let codex = setup_args(&co, "fern", "codex", &out, None).unwrap();
         assert!(!codex.iter().any(|a| a == "--setting-sources" || a == "--strict-mcp-config"), "{codex:?}");
     }
 
@@ -1026,22 +1072,22 @@ mod tests {
         let out = dir.path().join("s");
         let model = |args: Vec<String>| args.iter().position(|a| a == "-m").map(|ix| args[ix + 1].clone());
         // No default and no model of its own: nothing, so Codex uses its own default.
-        assert_eq!(model(session_args(&co, "fern", "codex", &out, None).unwrap()), None);
+        assert_eq!(model(setup_args(&co, "fern", "codex", &out, None).unwrap()), None);
         // Settings › Agents' default for Codex workers.
         let mut file = crate::agents::AgentsFile::default();
         file.set_worker_model("codex", " gpt-5-codex ");
         file.save(&crate::agents::AgentsFile::path(&globe)).unwrap();
-        assert_eq!(codex_default_model(&co).as_deref(), Some("gpt-5-codex"));
-        assert_eq!(model(session_args(&co, "fern", "codex", &out, None).unwrap()).as_deref(), Some("gpt-5-codex"));
+        assert_eq!(globe_model(&co, "codex").as_deref(), Some("gpt-5-codex"));
+        assert_eq!(model(setup_args(&co, "fern", "codex", &out, None).unwrap()).as_deref(), Some("gpt-5-codex"));
         // The worker's own model wins; Claude workers never get the Codex default.
         set_model(&co, "fern", "o4-mini").unwrap();
-        assert_eq!(model(session_args(&co, "fern", "codex", &out, None).unwrap()).as_deref(), Some("o4-mini"));
+        assert_eq!(model(setup_args(&co, "fern", "codex", &out, None).unwrap()).as_deref(), Some("o4-mini"));
         set_model(&co, "fern", "").unwrap();
-        assert!(!session_args(&co, "fern", "claude", &out, None).unwrap().iter().any(|a| a == "gpt-5-codex"));
+        assert!(!setup_args(&co, "fern", "claude", &out, None).unwrap().iter().any(|a| a == "gpt-5-codex"));
         // Cleared again: back to nothing.
         file.set_worker_model("codex", "");
         file.save(&crate::agents::AgentsFile::path(&globe)).unwrap();
-        assert_eq!(codex_default_model(&co), None);
+        assert_eq!(globe_model(&co, "codex"), None);
     }
 
     #[test]
@@ -1084,12 +1130,12 @@ mod tests {
         assert!(add_connector(&co, Connector::from_entry(entry("github").unwrap(), true)).is_err(), "github has no local server");
         add_connector(&co, Connector::from_entry(stripe, true)).unwrap();
         set_connector(&co, "fern", "stripe", true).unwrap();
-        let args = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
         let text = std::fs::read_to_string(file).unwrap();
         let mcp: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(mcp["mcpServers"]["stripe"]["env"]["STRIPE_SECRET_KEY"], "${STRIPE_SECRET_KEY}", "a reference, never a value");
-        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        let codex = setup_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
         assert!(codex.contains(&"mcp_servers.stripe.env_vars=[\"STRIPE_SECRET_KEY\"]".to_string()), "{codex:?}");
     }
 
@@ -1111,7 +1157,7 @@ mod tests {
 
         let out = dir.path().join("sessions");
         set_model(&co, "fern", "sonnet").unwrap();
-        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &out, None).unwrap();
         assert_eq!(&args[..2], ["--model", "sonnet"]);
         set_model(&co, "fern", "").unwrap();
         let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
@@ -1125,7 +1171,7 @@ mod tests {
         // Ask first: the bot is told to ask before changing anything; the server hears write.
         set_access_level(&co, "fern", "github", "ask").unwrap();
         assert_eq!(settings(&co, "fern").unwrap().access.get("github").map(String::as_str), Some("ask"));
-        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &out, None).unwrap();
         let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
         assert!(prompt.contains("change nothing until they answer; reading needs no asking: GitHub."), "{prompt}");
         let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
@@ -1139,17 +1185,17 @@ mod tests {
         assert_eq!(access_level(Some("write")), "write");
         assert_eq!(access_level(Some("later")), "write");
 
-        let codex = session_args(&co, "fern", "codex", &out, None).unwrap();
+        let codex = setup_args(&co, "fern", "codex", &out, None).unwrap();
         assert!(codex.contains(&"mcp_servers.github.command=\"npx\"".to_string()), "{codex:?}");
         assert!(codex.contains(&"mcp_servers.linear.url=\"https://mcp.linear.app/sse\"".to_string()), "{codex:?}");
-        assert!(session_args(&co, "fern", "gemini", &out, None).unwrap().is_empty());
+        assert!(setup_args(&co, "fern", "gemini", &out, None).unwrap().is_empty());
 
         set_connector(&co, "fern", "github", false).unwrap();
         remove_connector(&co, "linear").unwrap();
         remove_connector(&co, "github").unwrap();
         assert!(worker_connectors(&co, "fern").is_empty());
         // Nothing of its own: only what every worker is told, in a clean session.
-        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &out, None).unwrap();
         let expected: Vec<String> =
             ["--setting-sources", "project,local", "--strict-mcp-config", "--permission-mode", "default", "--settings", "{}", "--append-system-prompt"]
             .into_iter()
@@ -1172,11 +1218,11 @@ mod tests {
         let (dir, co) = company();
         set_soul(&co, "fern", "# Fern\n\nCalm.").unwrap();
         set_instructions(&co, "fern", "Write tests first.").unwrap();
-        let args = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        let args = setup_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
         // Loomfox's preamble, then who it is, then how it works.
         assert!(prompt.starts_with(&format!("{}\n\n# Fern\n\nCalm.\n\nWrite tests first.", preamble("fern", "your company"))), "{prompt}");
-        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        let codex = setup_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
         assert!(codex.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("# Fern\n\nCalm.\n\nWrite tests first.")), "{codex:?}");
         set_soul(&co, "fern", " ").unwrap();
         assert!(!co.join("foxes/fern/SOUL.md").exists());
@@ -1205,7 +1251,7 @@ mod tests {
     }
 
     fn mcp_servers(co: &Path, out: &Path) -> serde_json::Value {
-        let args = session_args(co, "fern", "claude", out, None).unwrap();
+        let args = setup_args(co, "fern", "claude", out, None).unwrap();
         let Some(at) = args.iter().position(|a| a == "--mcp-config") else { return json!({}) };
         let mcp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&args[at + 1]).unwrap()).unwrap();
         mcp["mcpServers"].clone()
@@ -1282,7 +1328,7 @@ mod tests {
         add_connector(&co, devin_connector()).unwrap();
         assert_eq!(connectors(&co), [devin_connector()]);
         set_connector(&co, "fern", "devin", true).unwrap();
-        let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        let claude = setup_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         let config = &claude[claude.iter().position(|a| a == "--mcp-config").unwrap() + 1];
         let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
         assert_eq!(
@@ -1293,7 +1339,7 @@ mod tests {
                 "headers": { "Authorization": "Bearer ${DEVIN_API_KEY}", "X-Org-Id": "${DEVIN_ORG_ID:-}" }
             })
         );
-        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        let codex = setup_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
         assert!(codex.contains(&"mcp_servers.devin.url=\"https://mcp.devin.ai/mcp\"".to_string()), "{codex:?}");
         assert!(codex.contains(&"mcp_servers.devin.bearer_token_env_var=\"DEVIN_API_KEY\"".to_string()), "{codex:?}");
         assert!(codex.contains(&"mcp_servers.devin.env_http_headers={\"X-Org-Id\"=\"DEVIN_ORG_ID\"}".to_string()), "{codex:?}");
@@ -1320,9 +1366,9 @@ reading needs no asking: YouTube."
         set_access(&co, "fern", "linear", true).unwrap();
         let want = format!("{}\n\n{}", preamble("fern", "your company"), system_prompt("", tricky, &["Linear"], &[], ""));
         assert!(want.contains("C:\\tmp\\new") && want.contains("\"\"\""), "{want}");
-        let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        let claude = setup_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         assert_eq!(claude[claude.iter().position(|a| a == "--append-system-prompt").unwrap() + 1], want);
-        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        let codex = setup_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
         let value = codex.iter().find_map(|a| a.strip_prefix("developer_instructions=")).unwrap();
         // What `-c` reads back is exactly what Claude Code gets.
         let table: toml::Table = format!("v = {value}").parse().unwrap();
@@ -1335,7 +1381,7 @@ reading needs no asking: YouTube."
         let co = root.path().join(crate::fixture::KS);
         let (out, scratch) = (root.path().join("sessions"), root.path().join("scratch"));
         // ren: its own review, the company's style (a loose file), the globe's deploy.
-        let args = session_args(&co, "ren", "claude", &out, Some((&scratch, "s1"))).unwrap();
+        let args = setup_args(&co, "ren", "claude", &out, Some((&scratch, "s1"))).unwrap();
         let plugin = PathBuf::from(&args[args.iter().position(|a| a == "--plugin-dir").unwrap() + 1]);
         assert_eq!(plugin, scratch.join("skills-ren-s1"));
         assert!(!args.iter().any(|a| a.contains("Your skills")), "Claude Code gets the plugin, not the index: {args:?}");
@@ -1347,20 +1393,20 @@ reading needs no asking: YouTube."
         assert_eq!(std::fs::read_to_string(plugin.join("skills/style/SKILL.md")).unwrap(), "company style");
         assert_eq!(std::fs::read_to_string(plugin.join("skills/deploy/SKILL.md")).unwrap(), "globe deploy");
         // sly-fox has no review of its own: the company's wins over the globe's.
-        let args = session_args(&co, "sly-fox", "claude", &out, Some((&scratch, "s2"))).unwrap();
+        let args = setup_args(&co, "sly-fox", "claude", &out, Some((&scratch, "s2"))).unwrap();
         let plugin = PathBuf::from(&args[args.iter().position(|a| a == "--plugin-dir").unwrap() + 1]);
         assert_eq!(std::fs::read_to_string(plugin.join("skills/review/SKILL.md")).unwrap(), "company review");
         // Without a session there's no plugin; Codex gets the index in its instructions.
-        assert!(!session_args(&co, "ren", "claude", &out, None).unwrap().iter().any(|a| a == "--plugin-dir"));
-        let codex = session_args(&co, "ren", "codex", &out, None).unwrap();
+        assert!(!setup_args(&co, "ren", "claude", &out, None).unwrap().iter().any(|a| a == "--plugin-dir"));
+        let codex = setup_args(&co, "ren", "codex", &out, None).unwrap();
         let instructions = codex.iter().find(|a| a.starts_with("developer_instructions=")).unwrap();
         assert!(instructions.contains("Your skills.") && instructions.contains("- review (") && instructions.contains("- style ("), "{instructions}");
         // A worker with no skills gets no plugin and no index.
         let (_dir, bare) = company();
         std::fs::write(bare.join("company.toml"), "name = \"Acme\"\n").unwrap();
-        let args = session_args(&bare, "fern", "claude", &out, Some((&scratch, "s3"))).unwrap();
+        let args = setup_args(&bare, "fern", "claude", &out, Some((&scratch, "s3"))).unwrap();
         assert!(!args.iter().any(|a| a == "--plugin-dir") && !scratch.join("skills-fern-s3").exists());
-        let codex = session_args(&bare, "fern", "codex", &out, None).unwrap();
+        let codex = setup_args(&bare, "fern", "codex", &out, None).unwrap();
         let instructions = codex.iter().find_map(|a| a.strip_prefix("developer_instructions=")).unwrap();
         assert!(instructions.contains("a bot in Acme") && !instructions.contains("Your skills."), "only the preamble: {instructions}");
     }
@@ -1487,5 +1533,50 @@ reading needs no asking: YouTube."
         assert!(codex_trust_args(&project, &theirs).is_empty());
         crate::git::trust(&theirs).unwrap();
         assert_eq!(read(codex_trust_args(&project, &theirs)), [real(theirs.clone())]);
+    }
+
+    #[test]
+    fn every_agent_gets_the_workers_setup_the_way_its_cli_takes_it() {
+        let (dir, co) = company();
+        let out = dir.path().join("s");
+        std::fs::write(co.join("foxes/fern/SOUL.md"), "Fern keeps the API tidy.").unwrap();
+        set_model(&co, "fern", "big-model").unwrap();
+        let setup = |agent: &str| session_args(&co, "fern", agent, &caps(agent), &out, None).unwrap();
+
+        // Claude Agent Teams is Claude Code: the same arguments.
+        assert_eq!(setup("claude-teams"), setup("claude"));
+        assert_eq!(setup("claude").preface, None);
+
+        // Gemini CLI and Cursor Agent: their model flag; no instructions flag, so the worker's
+        // instructions (preamble, soul, skills index) come first with the first prompt.
+        for (agent, flag) in [("gemini", "-m"), ("cursor-agent", "--model")] {
+            let got = setup(agent);
+            assert_eq!(got.args, [flag, "big-model"], "{agent}");
+            let preface = got.preface.unwrap();
+            assert!(preface.starts_with("You are"), "{preface}");
+            assert!(preface.contains("Fern keeps the API tidy."), "{preface}");
+            assert!(preface.contains("loomfox-cli"), "skills index: {preface}");
+        }
+
+        // Grok: `-m` and `--rules` (appended to its system prompt).
+        let grok = setup("grok");
+        assert_eq!(grok.preface, None);
+        assert_eq!(&grok.args[..3], ["-m", "big-model", "--rules"]);
+        assert!(grok.args[3].contains("Fern keeps the API tidy.") && grok.args[3].contains("loomfox-cli"), "{:?}", grok.args);
+
+        // A custom agent: no flags at all (a model can't be passed), instructions first.
+        let custom = session_args(&co, "fern", "my-agent", &crate::agents::NONE, &out, None).unwrap();
+        assert!(custom.args.is_empty(), "{:?}", custom.args);
+        assert!(custom.preface.as_deref().is_some_and(|text| text.contains("Fern keeps the API tidy.")));
+    }
+
+    #[test]
+    fn a_preface_goes_before_the_first_prompt() {
+        let none = SessionSetup::default();
+        assert_eq!(none.prompt(Some("Fix it".into())).as_deref(), Some("Fix it"));
+        assert_eq!(none.prompt(Some("  ".into())), None);
+        let with = SessionSetup { args: Vec::new(), preface: Some("You are Fern.".into()) };
+        assert_eq!(with.prompt(Some("Fix it".into())).as_deref(), Some("You are Fern.\n\nFix it"));
+        assert_eq!(with.prompt(None).as_deref(), Some("You are Fern."));
     }
 }

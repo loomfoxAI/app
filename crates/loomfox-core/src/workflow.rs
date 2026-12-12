@@ -511,9 +511,9 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Workflow, String> {
     Ok(workflow)
 }
 
-/// Why Dry run won't start when the lead runs Codex: its read-only sandbox can't be held to the
-/// company's folder (see [`crate::notes_skill`]).
-pub const DRY_RUN_CODEX: &str = "Dry runs use Claude Code for now";
+/// Why Dry run won't start when the lead's agent can't be held to reading the company's folder
+/// ([`crate::agents::Caps::read_only_run`]; Codex's sandbox can't, see [`crate::notes_skill`]).
+pub const DRY_RUN_CANT: &str = "Dry runs need an agent that can be held to reading the company's folder";
 
 /// What the lead is told it is doing on a dry run, as its system prompt.
 pub const DRY_RUN_SYSTEM: &str = "You are doing a dry run of a workflow: you say, step by step, what each step would do this time, \
@@ -521,17 +521,11 @@ pub const DRY_RUN_SYSTEM: &str = "You are doing a dry run of a workflow: you say
      Be concrete (which files, which orders, which complaint) and short.";
 
 /// The one-shot arguments for the lead's dry run: exactly notes' sandbox ([`crate::notes_skill::args`]),
-/// reading `company` (its canonical path) and nothing else. Codex is refused with [`DRY_RUN_CODEX`].
-pub fn dry_run_args(agent: &str, company: &Path) -> Result<Vec<String>, String> {
-    crate::notes_skill::args(agent, DRY_RUN_SYSTEM, company).map_err(|error| {
-        if error == crate::notes_skill::CODEX_LATER {
-            DRY_RUN_CODEX.to_string()
-        } else if error.starts_with("Skills run with Claude Code") {
-            "Dry runs use Claude Code. Install it in Settings › Agents.".to_string()
-        } else {
-            error
-        }
-    })
+/// reading `company` (its canonical path) and nothing else. An agent that can't be held to it
+/// is refused with [`DRY_RUN_CANT`].
+pub fn dry_run_args(caps: &crate::agents::Caps, company: &Path) -> Result<Vec<String>, String> {
+    crate::notes_skill::args(caps, DRY_RUN_SYSTEM, company)
+        .map_err(|error| if error == crate::notes_skill::CANT_READ_ONLY { DRY_RUN_CANT.to_string() } else { error })
 }
 
 /// What the lead is asked: the workflow, who is who, and the per-step JSON to reply with.
@@ -624,10 +618,10 @@ pub fn dry_run(
     }
     let canonical = crate::platform::real_path(company).map_err(|error| format!("{}: {error}", company.display()))?;
     // The lead's own model: a dry run reads many files, and the default can be the dearest.
-    let mut args = dry_run_args(agent.id, &canonical)?;
-    crate::notes_skill::with_model(&mut args, agent.model);
+    let mut args = dry_run_args(agent.caps, &canonical)?;
+    crate::notes_skill::with_model(&mut args, agent.caps, agent.model);
     let out = crate::hire::run(agent.program, &args, &dry_run_prompt(workflow, &canonical, offer), agent.path, scratch, timeout)?;
-    let (text, usd_micros) = crate::notes_skill::read_reply(agent.id, &out)?;
+    let (text, usd_micros) = crate::notes_skill::read_reply(agent.caps, &out)?;
     let (steps, notes) = parse_dry_run(&text, workflow.steps.len())?;
     Ok(DryRun { steps, notes, usd_micros })
 }
@@ -837,9 +831,11 @@ mod tests {
     #[test]
     fn a_dry_run_is_notes_sandbox_exactly_and_refuses_codex() {
         let company = Path::new("/home/me/companies/co");
-        assert_eq!(dry_run_args("claude", company).unwrap(), crate::notes_skill::args("claude", DRY_RUN_SYSTEM, company).unwrap());
-        assert_eq!(dry_run_args("codex", company).unwrap_err(), DRY_RUN_CODEX);
-        assert!(dry_run_args("gemini", company).unwrap_err().starts_with("Dry runs use Claude Code"));
+        let claude = crate::agents::CLAUDE;
+        assert_eq!(dry_run_args(&claude, company).unwrap(), crate::notes_skill::args(&claude, DRY_RUN_SYSTEM, company).unwrap());
+        assert_eq!(dry_run_args(&crate::agents::CODEX, company).unwrap_err(), DRY_RUN_CANT);
+        assert_eq!(dry_run_args(&crate::agents::GEMINI, company).unwrap_err(), DRY_RUN_CANT);
+        assert_eq!(dry_run_args(&crate::agents::NONE, company).unwrap_err(), DRY_RUN_CANT);
         let prompt = dry_run_prompt(&weekly(), company, &offer());
         assert!(prompt.contains("/home/me/companies/co (you may only read there)") && prompt.contains("3. Approve before live · the user"), "{prompt}");
         assert!(prompt.contains("one of Fern or Wren (picked By where the fix is)"), "{prompt}");
@@ -866,16 +862,16 @@ mod tests {
         let reply = r#"{"type":"result","is_error":false,"result":"{\"steps\":[\"a\",\"b\",\"c\"],\"notes\":\"n\"}","total_cost_usd":0.03}"#;
         std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\ncat > /dev/null\nprintf '%s' '{reply}'\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let agent = crate::notes_skill::Agent { id: "claude", program: &program, path: "/usr/bin:/bin", model: "haiku" };
+        let agent = crate::notes_skill::Agent { caps: &crate::agents::CLAUDE, program: &program, path: "/usr/bin:/bin", model: "haiku" };
         let report = dry_run(&company, &weekly(), &offer(), &agent, &scratch, std::time::Duration::from_secs(10)).unwrap();
         assert_eq!(report, DryRun { steps: vec!["a".into(), "b".into(), "c".into()], notes: "n".into(), usd_micros: Some(30_000) });
         let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
         assert!(args.contains("--setting-sources\n\n") && args.contains("--tools\nRead,Grep,Glob\n"), "{args}");
         assert!(args.ends_with("--model\nhaiku\n"), "the lead's model: {args}");
         assert_eq!(std::fs::read_dir(&company).unwrap().count(), 0, "nothing written in the company");
-        let codex = crate::notes_skill::Agent { id: "codex", ..agent };
+        let codex = crate::notes_skill::Agent { caps: &crate::agents::CODEX, ..agent };
         std::fs::remove_file(bin.join("claude.args")).unwrap();
-        assert_eq!(dry_run(&company, &weekly(), &offer(), &codex, &scratch, std::time::Duration::from_secs(10)).unwrap_err(), DRY_RUN_CODEX);
+        assert_eq!(dry_run(&company, &weekly(), &offer(), &codex, &scratch, std::time::Duration::from_secs(10)).unwrap_err(), DRY_RUN_CANT);
         assert!(!bin.join("claude.args").exists(), "codex never ran");
     }
 }

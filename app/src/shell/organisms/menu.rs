@@ -87,11 +87,45 @@ impl Agents {
         self.specs.iter().filter(|spec| spec.enabled && self.location(spec).is_none()).cloned().collect()
     }
 
-    /// The last agent started, else Claude Code, else the first available.
+    /// The last agent started, else the best recommended one installed, else the first
+    /// installed ([`catalog::default_agent`], as the command and the host pick).
     pub fn default_agent(&self) -> Option<AgentSpec> {
-        let available = self.available();
-        let by_id = |id: &str| available.iter().find(|spec| spec.id == id).cloned();
-        self.last.as_deref().and_then(by_id).or_else(|| by_id("claude")).or_else(|| available.first().cloned())
+        catalog::default_agent(&self.specs, &self.found, self.last.as_deref())
+    }
+
+    /// The agent id a worker runs: its own, else [`Self::default_agent`]'s; empty when it has
+    /// none and no agent is installed.
+    pub fn worker_agent(&self, own: &str) -> String {
+        match own.trim() {
+            "" => self.default_agent().map(|spec| spec.id).unwrap_or_default(),
+            own => own.to_string(),
+        }
+    }
+
+    pub fn spec(&self, id: &str) -> Option<&AgentSpec> {
+        self.specs.iter().find(|spec| spec.id == id)
+    }
+
+    /// What to say when no agent is installed.
+    pub fn no_agent(&self) -> String {
+        catalog::no_agent_message(&self.specs)
+    }
+
+    /// The agent to badge as recommended ([`catalog::recommended`]).
+    pub fn recommended(&self) -> Option<&AgentSpec> {
+        catalog::recommended(&self.specs, &self.found)
+    }
+
+    /// The agents a worker can be set to run, as the bot page and Hire list them: the installed
+    /// ones (custom agents included), in catalog order, as the + menu offers them; `current`
+    /// too when it isn't installed, so a worker's choice always shows. Before detection
+    /// finishes, every agent switched on.
+    pub fn for_workers(&self, current: &str) -> Vec<AgentSpec> {
+        self.specs
+            .iter()
+            .filter(|spec| spec.id == current || (spec.enabled && (!self.detected || self.location(spec).is_some())))
+            .cloned()
+            .collect()
     }
 }
 
@@ -1432,4 +1466,49 @@ fn window_keys(action: &dyn gpui::Action, cx: &App) -> String {
                 .collect::<String>()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The agents of a globe whose agents.toml adds `local` (command `llm`), with `on` found.
+    fn agents(on: &[&str]) -> Agents {
+        let mut file = AgentsFile::default();
+        file.upsert(AgentEntry { id: "local".into(), name: Some("Local".into()), command: Some("llm".into()), args: vec![], enabled: true, model: None });
+        let mut agents = Agents::new();
+        agents.specs = catalog::agents(&file);
+        agents.found = agents.specs.iter().map(|spec| (spec.command.clone(), on.contains(&spec.command.as_str()).then(|| PathBuf::from("/bin")))).collect();
+        agents.detected = true;
+        agents.file = file;
+        agents
+    }
+
+    #[test]
+    fn workers_choose_from_the_registrys_installed_agents() {
+        let ids = |list: Vec<AgentSpec>| list.into_iter().map(|spec| spec.id).collect::<Vec<_>>();
+        let found = agents(&["gemini", "llm"]);
+        // Installed ones only, custom agents included, in catalog order.
+        assert_eq!(ids(found.for_workers("gemini")), ["gemini", "local"]);
+        // A worker's own agent shows even when it isn't installed.
+        assert_eq!(ids(found.for_workers("codex")), ["codex", "gemini", "local"]);
+        // The default and the badge come from the catalog: no Claude Code here, so Gemini CLI.
+        assert_eq!(found.default_agent().map(|spec| spec.id).as_deref(), Some("gemini"));
+        assert_eq!(found.recommended().map(|spec| spec.id.as_str()), Some("gemini"));
+        assert_eq!(found.worker_agent(""), "gemini");
+        assert_eq!(found.worker_agent("local"), "local");
+        // Nothing installed: no default, and the message names the one to start with.
+        let none = agents(&[]);
+        assert_eq!(none.worker_agent(""), "");
+        assert!(none.no_agent().contains("Claude Code is the one to start with"), "{}", none.no_agent());
+        // The last one started wins while it is installed.
+        let mut last = agents(&["claude", "llm"]);
+        assert_eq!(last.default_agent().map(|spec| spec.id).as_deref(), Some("claude"));
+        last.last = Some("local".into());
+        assert_eq!(last.default_agent().map(|spec| spec.id).as_deref(), Some("local"));
+        // Before detection, every agent switched on is offered.
+        let mut early = agents(&[]);
+        early.detected = false;
+        assert_eq!(early.for_workers("").len(), early.specs.len());
+    }
 }

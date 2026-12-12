@@ -185,13 +185,18 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Draft, String> {
     })
 }
 
+/// Why Generate can't run with an agent: it has no one-shot mode.
+pub const CANT_GENERATE: &str =
+    "Generating needs an agent that answers one-shot calls. Install one in Settings › Agents, or fill the form yourself.";
+
 /// How the call is made: an agent's one-shot arguments, before its prompt (sent on stdin).
-/// `system`: instructions to run with (the CEO's). Agents other than Claude Code and Codex
-/// can't be asked.
-pub fn one_shot_args(agent: &str, model: &str, system: &str) -> Result<Vec<String>, String> {
+/// `system`: instructions to run with (the CEO's). An agent with no one-shot mode
+/// ([`crate::agents::Caps::one_shot`]) can't be asked.
+pub fn one_shot_args(caps: &crate::agents::Caps, model: &str, system: &str) -> Result<Vec<String>, String> {
+    use crate::agents::OneShot;
     let mut args: Vec<String> = Vec::new();
-    match agent {
-        "claude" | "claude-teams" => {
+    match caps.one_shot {
+        OneShot::Claude => {
             // Not saved as a Claude Code session: one-shot calls stay out of the user's history.
             args.extend(
                 ["-p", "--no-session-persistence", "--output-format", "text", "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config"]
@@ -205,7 +210,7 @@ pub fn one_shot_args(agent: &str, model: &str, system: &str) -> Result<Vec<Strin
                 args.extend(["--append-system-prompt".to_string(), system.trim().to_string()]);
             }
         },
-        "codex" => {
+        OneShot::Codex => {
             // The user's ~/.codex/config.toml (hooks, MCP servers, default model) stays out; the
             // login still comes from CODEX_HOME. The model is the worker's or Codex's own default.
             args.extend(
@@ -215,15 +220,16 @@ pub fn one_shot_args(agent: &str, model: &str, system: &str) -> Result<Vec<Strin
                 args.extend(["--model".to_string(), model.to_string()]);
             }
         },
-        _ => return Err("Generating needs Claude Code or Codex. Install one in Settings › Agents, or fill the form yourself.".into()),
+        OneShot::None => return Err(CANT_GENERATE.into()),
     }
     Ok(args)
 }
 
-/// The prompt as sent: Codex has no flag for extra instructions, so the CEO's go first.
-pub fn full_prompt(agent: &str, system: &str, prompt: &str) -> String {
-    match (agent, system.trim()) {
-        ("claude" | "claude-teams", _) | (_, "") => prompt.to_string(),
+/// The prompt as sent: an agent whose one-shot mode has no flag for extra instructions (Codex)
+/// gets the CEO's first.
+pub fn full_prompt(caps: &crate::agents::Caps, system: &str, prompt: &str) -> String {
+    match (caps.one_shot, system.trim()) {
+        (crate::agents::OneShot::Claude, _) | (_, "") => prompt.to_string(),
         (_, system) => format!("<instructions>\n{system}\n</instructions>\n\n{prompt}"),
     }
 }
@@ -341,17 +347,17 @@ mod tests {
 
     #[test]
     fn one_shot_arguments_use_no_tools_and_carry_the_ceos_setup() {
-        let claude = one_shot_args("claude", "sonnet", "Be brief.").unwrap();
+        let claude = one_shot_args(&crate::agents::CLAUDE, "sonnet", "Be brief.").unwrap();
         assert!(claude.windows(2).any(|w| w == ["--tools", ""]));
         assert_eq!(claude[..2], ["-p", "--no-session-persistence"]);
         assert!(claude.windows(2).any(|w| w == ["--model", "sonnet"]));
         assert!(claude.windows(2).any(|w| w == ["--append-system-prompt", "Be brief."]));
-        let codex = one_shot_args("codex", "", "Be brief.").unwrap();
+        let codex = one_shot_args(&crate::agents::CODEX, "", "Be brief.").unwrap();
         assert!(!codex.iter().any(|arg| arg.contains("Be brief.")));
-        assert!(full_prompt("codex", "Be brief.", "Go.").starts_with("<instructions>\nBe brief."));
-        assert_eq!(full_prompt("claude", "Be brief.", "Go."), "Go.");
+        assert!(full_prompt(&crate::agents::CODEX, "Be brief.", "Go.").starts_with("<instructions>\nBe brief."));
+        assert_eq!(full_prompt(&crate::agents::CLAUDE, "Be brief.", "Go."), "Go.");
         assert_eq!(codex[..6], ["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "-s", "read-only"]);
-        assert!(one_shot_args("gemini", "", "").is_err());
+        assert!(one_shot_args(&crate::agents::GEMINI, "", "").is_err());
     }
 
     #[cfg(unix)]

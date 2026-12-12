@@ -352,14 +352,8 @@ pub fn agent(global: &Global, command: AgentCommand) -> Result<Out> {
 fn installed(global: &Global) -> Result<Out> {
     let here = context::company(global)?;
     let agents = here.agents();
-    let mut path = catalog::login_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
     // Tests and screenshots point detection at stub agents.
-    if let Ok(stubs) = std::env::var("LOOMFOX_AGENT_PATH")
-        && !stubs.is_empty()
-    {
-        path = format!("{stubs}{}{path}", loomfox_core::platform::PATH_SEPARATOR);
-    }
-    let found = catalog::detect(&agents, &path);
+    let found = catalog::detect(&agents, &catalog::agent_path());
     let mut text = String::new();
     let mut items = Vec::new();
     for agent in &agents {
@@ -411,16 +405,21 @@ pub fn launch_agent(
     };
     let fox = fox.or_else(|| task.as_ref().and_then(|item| item.fox.clone()));
     let found = fox.as_deref().map(|fox| here.assignable(fox)).transpose()?;
-    // Not named: the task's agent, then the worker's own (a Codex worker runs Codex), then Claude.
-    let agent_id = agent
+    // Not named: the task's agent, then the worker's own (a Codex worker runs Codex), then the
+    // default installed agent (catalog::default_agent).
+    let agents = here.agents();
+    let named = agent
         .or_else(|| task.as_ref().and_then(|item| item.agent.clone()))
-        .or_else(|| found.as_ref().map(|found| found.agent.trim().to_string()).filter(|agent| !agent.is_empty()))
-        .unwrap_or_else(|| "claude".into());
-    let mut spec = here
-        .agents()
-        .into_iter()
-        .find(|spec| spec.id == agent_id)
-        .ok_or_else(|| Fail::from(format!("No agent \"{agent_id}\"; see `loomfox agent installed`.")))?;
+        .or_else(|| found.as_ref().map(|found| found.agent.trim().to_string()).filter(|agent| !agent.is_empty()));
+    let mut spec = match named {
+        Some(agent_id) => agents
+            .iter()
+            .find(|spec| spec.id == agent_id)
+            .cloned()
+            .ok_or_else(|| Fail::from(format!("No agent \"{agent_id}\"; see `loomfox agent installed`.")))?,
+        None => catalog::default_agent(&agents, &catalog::detect(&agents, &catalog::agent_path()), None)
+            .ok_or_else(|| Fail::from(catalog::no_agent_message(&agents)))?,
+    };
     if let Some(found) = &found {
         if let Some(refusal) = loomfox_core::usage::launch_refusal(&here.company.path, &found.id) {
             return Err(refusal.into());
@@ -435,12 +434,14 @@ pub fn launch_agent(
     }
     let file =
         SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
-    // The worker's model, instructions, connectors and skills come first, before the prompt.
+    // The worker's model, instructions, connectors and skills come first, before the prompt;
+    // for an agent with no flag for instructions, they go before its first prompt.
+    let mut setup = loomfox_core::worker::SessionSetup::default();
     if let Some(fox) = &fox {
         let skills = loomfox_host::dir().map(|dir| loomfox_core::session_skills::scratch(&dir));
         let session = skills.as_deref().map(|scratch| (scratch, file.id.as_str()));
-        let extra = loomfox_core::worker::session_args(&here.company.path, fox, &spec.id, &project.sessions_dir(), session)?;
-        spec.args.splice(0..0, extra);
+        setup = loomfox_core::worker::session_args(&here.company.path, fox, &spec.id, spec.caps, &project.sessions_dir(), session)?;
+        spec.args.splice(0..0, std::mem::take(&mut setup.args));
     }
     if spec.id == "codex" {
         spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(&project, &folder));
@@ -458,7 +459,7 @@ pub fn launch_agent(
     });
     // Claude, Codex and Devin cloud take the first prompt as an argument; others get it typed in.
     let mut typed = None;
-    if let Some(prompt) = prompt.filter(|prompt| !prompt.trim().is_empty()) {
+    if let Some(prompt) = setup.prompt(prompt) {
         if loomfox_agents::catalog::takes_prompt(&spec.id) {
             spec.args.push(prompt);
         } else {
