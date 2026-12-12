@@ -2,6 +2,7 @@
 //! settings, onboarding), built from organisms.
 
 pub(super) mod bot_page;
+pub(super) mod bots;
 pub(super) mod channels;
 pub(super) mod companies_pages;
 pub(super) mod connectors;

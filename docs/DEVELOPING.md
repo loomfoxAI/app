@@ -998,7 +998,8 @@ The screenshot run also understands these variables:
   - `wait:ms`;
   - `key:enter` presses a key where focus is (`shift-enter`, `escape`, gpui's syntax);
   - `list:prefix` prints the element names;
-  - `state` prints what is open;
+  - `state` prints what is open (`co_page=` is the Companies page, `bots=` the Bots page's
+    filter, grouping and search);
   - `expect:text` fails the run (exit code 2) unless the state contains `text`.
 
   Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
@@ -1011,7 +1012,10 @@ The screenshot run also understands these variables:
   rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `co-search`,
   `co-search-row-N`, `co-search-filter-{all|tasks|bots|messages|files|pages}`, `co-search-open`,
   `co-search-reply`, `co-search-code`, `co-search-give`, `co-search-give-row` and
-  `co-search-go-{inbox|home|bots}` for ⌘K's search inside a company (`state` prints
+  `co-search-go-{inbox|home|bots}` for ⌘K's search inside a company; on Bots (`workers`),
+  `bots-chip-N`, `bots-search`, `bots-group`, `bots-row-N`, `bots-message-N`, `bots-assign-N`,
+  `bots-more-N`, `bots-raise-N`, `bots-set-role-N`, `bots-task-N`, `bots-task-assign-N`, `bots-hire`
+  and `bots-org` (`state` prints
   `company_find=` as `Filter:row:"query":rows`, or `closed`). `state` prints `globe=`, `globe_menu=` and
   `new_globe=` (the step, or None).
 - `LOOMFOX_SCREENSHOT_NEW_GLOBE=<name>` opens New globe with that name typed in.

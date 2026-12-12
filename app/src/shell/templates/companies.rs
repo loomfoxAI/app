@@ -211,18 +211,17 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
     let now = loomfox_core::time::now_secs();
-    let working = company
-        .profiles
-        .iter()
-        .filter(|fox| {
-            let runs: Vec<&loomfox_core::task_state::TaskState> =
-                company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).map(|run| &run.state).collect();
-            counts_as_working(worker_state(fox, &company.home), &runs, now)
-        })
-        .count();
+    let working = company.profiles.iter().filter(|fox| bot_working(fox, company, now)).count();
     // A hire waiting for your approval isn't a bot yet.
     let bots = company.profiles.iter().filter(|fox| !fox.pending).count();
     counts(&[(bots, "bot", "bots"), (working, "working", "working")])
+}
+
+/// Whether the bot counts in "N working", as the sidebar and Bots count it.
+pub(in crate::shell) fn bot_working(fox: &FoxView, company: &CompanyView, now: u64) -> bool {
+    let runs: Vec<&loomfox_core::task_state::TaskState> =
+        company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).map(|run| &run.state).collect();
+    counts_as_working(worker_state(fox, &company.home), &runs, now)
 }
 
 /// Whether a bot counts in "N working": browsing, or one of its sessions running by the same
@@ -569,7 +568,7 @@ impl Shell {
             Page::Home => self.company_home(company, theme, cx),
             Page::Inbox => self.inbox(company, theme, cx),
             Page::Approval(n) => self.approval_page(company, *n, theme, cx),
-            Page::Workers => self.workers_page(company, theme, cx),
+            Page::Workers => self.bots_page(company, theme, cx),
             Page::Worker(id) => self.worker_page(company, id, theme, window, cx),
             Page::Org => self.org_page(company, theme, cx),
             Page::Workflows => self.workflows_page(company, theme, window, cx),
@@ -598,6 +597,7 @@ impl Shell {
             .child(self.changes_dialog(theme, cx))
             .child(self.answer_dialog(theme, cx))
             .child(self.org_dialogs(theme, cx))
+            .child(self.profile_dialog(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .child(self.new_channel_dialog(theme, cx))
             .child(self.new_project_dialog(theme, cx))
