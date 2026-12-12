@@ -452,7 +452,9 @@ impl Shell {
             .child(div().text_xs().text_color(theme.muted_foreground).child("or"))
             .child(div().flex_1().h(px(1.0)).bg(theme.border));
         // What can still go wrong, said before it does.
-        let owner = self.current_company().map(|company| company.name.clone()).unwrap_or_default();
+        // The org is the pasted URL's (or the one picked in the list); with neither, no name.
+        let pasted = loomfox_core::pr::github_repo(self.projects.clone.url.read(cx).text().trim());
+        let org = pasted.as_deref().and_then(|repo| repo.split_once('/')).map(|(owner, _)| owner.to_string()).or_else(|| form.owner.clone());
         let notes = div()
             .flex()
             .flex_col()
@@ -463,10 +465,7 @@ impl Shell {
             .text_sm()
             .text_color(theme.muted_foreground)
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("If something goes wrong"))
-            .child("· Pasted a private URL: \u{201c}This repo is private. Connect GitHub to clone it.\u{201d}")
-            .child(format!(
-                "· Your org isn\u{2019}t listed after connecting: ask an owner of {owner} on GitHub to approve GitHub CLI for the org."
-            ));
+            .child(org_note(org.as_deref()));
         div()
             .flex()
             .flex_col()
@@ -478,5 +477,22 @@ impl Shell {
             .when_some(form.error.clone(), |this, error| this.child(crate::shell::organisms::tasks::error_box(error, theme)))
             .child(notes)
             .into_any_element()
+    }
+}
+
+/// What to do when an org is missing after connecting: its owners approve GitHub CLI for it.
+fn org_note(org: Option<&str>) -> String {
+    match org {
+        Some(org) => format!("\u{b7} {org} isn\u{2019}t listed after connecting: ask an owner of {org} on GitHub to approve GitHub CLI for it."),
+        None => "\u{b7} Your org isn\u{2019}t listed after connecting: ask one of its owners on GitHub to approve GitHub CLI for it.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_org_note_names_the_pasted_org_not_the_company() {
+        assert!(super::org_note(Some("acme")).contains("ask an owner of acme on GitHub"));
+        assert!(super::org_note(None).contains("ask one of its owners"));
     }
 }
