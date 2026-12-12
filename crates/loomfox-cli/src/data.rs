@@ -10,7 +10,7 @@ use loomfox_core::task::{self, NewTask, Task, TaskError, TaskStatus};
 use loomfox_core::{Project, fox};
 use serde_json::{Value, json};
 
-use crate::cli::{CompanyCommand, FoxCommand, KindArg, ProjectCommand, StatusArg, TaskCommand};
+use crate::cli::{CompanyCommand, CompanySkillCommand, FoxCommand, KindArg, ProjectCommand, StatusArg, TaskCommand, WorkerSkillCommand};
 use crate::context::{self, Global, Here};
 use crate::{Fail, Out, Result};
 
@@ -58,6 +58,17 @@ pub fn company(global: &Global, command: CompanyCommand) -> Result<Out> {
                 text = format!("No companies in {}.", root.display());
             }
             Ok(Out::new(text, Value::Array(items)))
+        },
+        CompanyCommand::Skill { command } => {
+            let here = context::company(global)?;
+            match command {
+                CompanySkillCommand::Add { names, copy, channel } => {
+                    crate::skill::change(&here, crate::skill::Target::Company, &names, true, copy, channel)
+                },
+                CompanySkillCommand::Remove { names, channel } => {
+                    crate::skill::change(&here, crate::skill::Target::Company, &names, false, false, channel)
+                },
+            }
         },
         CompanyCommand::Show { company } => {
             let here = match company {
@@ -398,7 +409,9 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
         },
         FoxCommand::Show { fox } => {
             let fox = here.fox(&fox)?;
-            let value = fox_json(&here, &fox);
+            let mut value = fox_json(&here, &fox);
+            let own = crate::skill::own_skills(&fox);
+            value["skills"] = own.iter().map(|(name, source)| json!({ "name": name, "source": source })).collect();
             let mut text = format!("{} ({})\n", fox.name, fox.id);
             if let Some(role) = &fox.role {
                 text.push_str(&format!("Role: {role}\n"));
@@ -418,6 +431,12 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
             }
             if fox.paused_reason.as_deref() == Some("budget") {
                 text.push_str("Paused: it reached its monthly budget.\n");
+            }
+            if own.is_empty() {
+                text.push_str("Skills of its own: none (it has the company's and the globe's)\n");
+            } else {
+                let listed: Vec<String> = own.iter().map(|(name, source)| format!("{name} ({source})")).collect();
+                text.push_str(&format!("Skills of its own: {} (and the company's and the globe's)\n", listed.join(", ")));
             }
             text.push_str(&format!("Folder: {}\n", fox.path.display()));
             Ok(Out::new(text, value))
@@ -479,6 +498,16 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
             }
             let changed = here.fox(&current.id)?;
             Ok(Out::new(format!("Updated {}.", changed.name), fox_json(&here, &changed)))
+        },
+        FoxCommand::Skill { command } => match command {
+            WorkerSkillCommand::Add { fox, names, copy, channel } => {
+                let fox = here.fox(&fox)?;
+                crate::skill::change(&here, crate::skill::Target::Bot(&fox), &names, true, copy, channel)
+            },
+            WorkerSkillCommand::Remove { fox, names, channel } => {
+                let fox = here.fox(&fox)?;
+                crate::skill::change(&here, crate::skill::Target::Bot(&fox), &names, false, false, channel)
+            },
         },
         FoxCommand::Soul { fox, set } => {
             let current = here.fox(&fox)?;

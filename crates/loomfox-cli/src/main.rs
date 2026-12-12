@@ -19,6 +19,7 @@ mod data;
 mod devin;
 mod orchestrate;
 mod schema;
+mod skill;
 
 use std::process::ExitCode;
 

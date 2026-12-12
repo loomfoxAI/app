@@ -131,6 +131,93 @@ pub struct Post {
     /// The run (`dispatch:<n>`) that posted it, for a worker's post.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u32>,
+    /// Skills Loomfox gave or took away at a run's word (`loomfox worker skill add`), recorded
+    /// where the run was called; the app shows a run's changes as one card ([`skills_changed`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<SkillChange>,
+}
+
+/// Skills given to (or taken from) one bot, or the company's library (`to` = [`COMPANY_LIBRARY`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillChange {
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+/// [`SkillChange::to`] for the company's own skills.
+pub const COMPANY_LIBRARY: &str = "company";
+
+/// Records `change` in `channel` as a post by `by` (a worker id, or [`LOOMFOX`] when you made
+/// it), from `run` if a run did. Its text says it in words, for agents reading the channel and
+/// for apps that draw no card; it calls nobody.
+pub fn skills_changed(channel: &Channel, by: &str, by_name: &str, run: Option<u32>, change: SkillChange) -> Result<Post, String> {
+    let whose = if change.to == COMPANY_LIBRARY { "the company library".to_string() } else { by_name_of(channel, &change.to) };
+    let mut said = Vec::new();
+    if !change.added.is_empty() {
+        said.push(format!("Added to {whose}: {}", change.added.join(", ")));
+    }
+    if !change.removed.is_empty() {
+        said.push(format!("Removed from {whose}: {}", change.removed.join(", ")));
+    }
+    let post = Post {
+        id: new_id(),
+        ts: crate::time::rfc3339(std::time::SystemTime::now()),
+        by: by.to_string(),
+        by_name: by_name.to_string(),
+        text: said.join(". "),
+        run,
+        skills: Some(change),
+        ..Post::default()
+    };
+    append_to(channel, &post)?;
+    Ok(post)
+}
+
+/// A worker's name from its `fox.toml`, for a channel in `companies/{co}/channels/{name}`.
+fn by_name_of(channel: &Channel, id: &str) -> String {
+    channel
+        .dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|company| crate::read_toml_str(&company.join("foxes").join(id).join("fox.toml"), "name"))
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// A run's skill changes as one list: the changes of the posts with `skills`, in order, merged
+/// per bot (a skill added then removed in the same run is neither).
+pub fn merge_skill_changes<'a>(changes: impl IntoIterator<Item = &'a SkillChange>) -> Vec<SkillChange> {
+    let mut merged: Vec<SkillChange> = Vec::new();
+    for change in changes {
+        let ix = match merged.iter().position(|seen| seen.to == change.to) {
+            Some(ix) => ix,
+            None => {
+                merged.push(SkillChange { to: change.to.clone(), ..SkillChange::default() });
+                merged.len() - 1
+            },
+        };
+        let into = &mut merged[ix];
+        for name in &change.added {
+            if let Some(at) = into.removed.iter().position(|was| was == name) {
+                into.removed.remove(at);
+            } else if !into.added.contains(name) {
+                into.added.push(name.clone());
+            }
+        }
+        for name in &change.removed {
+            if let Some(at) = into.added.iter().position(|was| was == name) {
+                into.added.remove(at);
+            } else if !into.removed.contains(name) {
+                into.removed.push(name.clone());
+            }
+        }
+    }
+    merged.retain(|change| !change.added.is_empty() || !change.removed.is_empty());
+    merged
 }
 
 impl Post {
@@ -616,6 +703,7 @@ fn post_full(
             Sender::Run(run) => Some(run.n),
             _ => None,
         },
+        skills: None,
     };
     append(channel, &post)?;
     let answer_in = thread.clone().unwrap_or_else(|| post.id.clone());
@@ -721,6 +809,7 @@ pub fn note_to_self(company: &Company, text: &str, live: Live) -> Result<Posted,
         also_in_channel: false,
         choices: Vec::new(),
         run: None,
+        skills: None,
     };
     append(&channel, &post)?;
     let calls = called
@@ -761,6 +850,7 @@ pub fn note(channel: &Channel, thread: &str, text: &str) -> Result<Post, String>
         also_in_channel: false,
         choices: Vec::new(),
         run: None,
+        skills: None,
     };
     append(channel, &post)?;
     Ok(post)
@@ -927,6 +1017,30 @@ mod tests {
 
     fn new(name: &str, members: &[&str]) -> NewChannel {
         NewChannel { name: name.into(), members: members.iter().map(|m| m.to_string()).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn skill_changes_are_posted_in_words_and_merged_per_bot() {
+        let (_dir, company) = company();
+        let made = create(&company.path, &new("hello", &["fern"])).unwrap();
+        let change = |to: &str, added: &[&str], removed: &[&str]| SkillChange {
+            to: to.into(),
+            added: added.iter().map(|s| s.to_string()).collect(),
+            removed: removed.iter().map(|s| s.to_string()).collect(),
+        };
+        let posted = skills_changed(&made, "fern", "Fern", Some(4), change("wren", &["spec", "qa"], &[])).unwrap();
+        assert_eq!(posted.text, "Added to Wren: spec, qa");
+        skills_changed(&made, "fern", "Fern", Some(4), change(COMPANY_LIBRARY, &["spec"], &[])).unwrap();
+        skills_changed(&made, "fern", "Fern", Some(4), change("wren", &["cso"], &["qa"])).unwrap();
+        let read = posts(&made);
+        assert_eq!(read.len(), 3);
+        assert_eq!(read[1].text, "Added to the company library: spec");
+        assert!(read.iter().all(|post| post.run == Some(4) && post.mentions.is_empty()));
+        let merged = merge_skill_changes(read.iter().filter_map(|post| post.skills.as_ref()));
+        assert_eq!(merged, [change("wren", &["spec", "cso"], &[]), change(COMPANY_LIBRARY, &["spec"], &[])]);
+        // A post without skills reads as before.
+        let plain: Post = serde_json::from_str(r#"{"id":"p","ts":"t","by":"GOD","text":"hi"}"#).unwrap();
+        assert_eq!(plain.skills, None);
     }
 
     #[test]

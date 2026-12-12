@@ -189,6 +189,63 @@ pub enum CompanyCommand {
         /// Id or name; defaults to the current company.
         company: Option<String>,
     },
+    /// The company's skill library, which every bot in it has: add a skill from your skill
+    /// library (or the globe's), or remove one.
+    Skill {
+        #[command(subcommand)]
+        command: CompanySkillCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CompanySkillCommand {
+    /// Add skills from your skill library (~/.agents/skills) or the globe's to the company's.
+    Add {
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        /// Copy it, to change on its own, rather than link it (a link follows the original).
+        #[arg(long)]
+        copy: bool,
+        /// The channel to record it in. Default: the channel whose post woke this run, if one did.
+        #[arg(long)]
+        channel: Option<String>,
+    },
+    /// Remove skills from the company's library.
+    Remove {
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        channel: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WorkerSkillCommand {
+    /// Give a bot skills from your skill library (~/.agents/skills). It already has the
+    /// company's and the globe's.
+    Add {
+        /// The bot's id.
+        #[arg(value_name = "WORKER")]
+        fox: String,
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        /// Copy it, to change on its own, rather than link it (a link follows the original).
+        #[arg(long)]
+        copy: bool,
+        /// The channel to record it in. Default: the channel whose post woke this run, if one did.
+        #[arg(long)]
+        channel: Option<String>,
+    },
+    /// Take skills of its own away from a bot.
+    Remove {
+        /// The bot's id.
+        #[arg(value_name = "WORKER")]
+        fox: String,
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        channel: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -306,6 +363,11 @@ pub enum FoxCommand {
         /// channel whose post woke this run, if one did.
         #[arg(long)]
         channel: Option<String>,
+    },
+    /// Give a bot skills, or take them away.
+    Skill {
+        #[command(subcommand)]
+        command: WorkerSkillCommand,
     },
     /// Print a bot's soul (its SOUL.md: temperament, voice, values), or with --set write it.
     Soul {

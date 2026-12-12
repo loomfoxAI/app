@@ -53,14 +53,21 @@ Handing out several pieces, with some waiting on others, is loomfox-orchestratio
 ```sh
 loomfox company list
 loomfox worker list
-loomfox worker show ren
+loomfox worker show ren                                 # its profile, budget and skills of its own
 loomfox worker soul ren                                 # who ren is: temperament, voice, values (SOUL.md)
+loomfox worker skill add ren spec qa                   # from the user's skill library; --copy to copy
+loomfox worker skill remove ren qa
+loomfox company skill add spec                         # the company's library: every bot has it
 loomfox task list --project website --status doing
 loomfox task assign 5 --worker sora                    # hand it over; --you takes it back
 loomfox task block 5 --by you --reason "Which payment provider?"
 loomfox dispatch list                                  # running sessions on tasks, with their mail
 loomfox inbox                                          # (the user's) questions and reports
 ```
+
+Change skills with `worker skill` and `company skill`, not by copying files: Loomfox records
+the change in the channel your run was called in (`--channel NAME` for another) and the user
+sees one card for the whole run. Check the result with `loomfox worker show`.
 
 ## Asking the user to decide
 

@@ -186,6 +186,8 @@ fn agent_context_is_json_covering_every_command() {
         "agent-context",
         "company list",
         "company show",
+        "company skill add",
+        "company skill remove",
         "project list",
         "project show",
         "project create",
@@ -199,6 +201,8 @@ fn agent_context_is_json_covering_every_command() {
         "worker create",
         "worker rename",
         "worker soul",
+        "worker skill add",
+        "worker skill remove",
         "worker set",
         "approval request",
         "approval list",
@@ -267,7 +271,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 83, "a command was added: list it above too");
+    assert_eq!(commands.len(), 87, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -1579,4 +1583,68 @@ fn devin_accepts_a_long_pasted_reply_over_a_pty_followed_by_a_plain_message() {
     let msgs = received.lock().unwrap();
     assert_eq!(msgs[0], long);
     assert_eq!(msgs[1], "Please continue");
+}
+
+#[test]
+fn skills_are_given_and_taken_and_worker_show_lists_them() {
+    let env = Env::new();
+    // Your skill library, as `npx skills add -g` leaves it.
+    for name in ["spec", "qa"] {
+        let dir = env.home.join(".agents/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {name}\n---\n")).unwrap();
+    }
+    let shown = env.json(&["worker", "show", "ren"]);
+    assert_eq!(shown["skills"], serde_json::json!([]), "{shown}");
+    assert!(env.ok(&["worker", "show", "ren"]).contains("Skills of its own: none"));
+    let hello = env.company().join("channels/hello");
+    std::fs::create_dir_all(&hello).unwrap();
+    std::fs::write(hello.join("channel.toml"), "name = \"hello\"\nmembers = [\"ren\"]\n").unwrap();
+
+    let gave = env.json(&["worker", "skill", "add", "ren", "spec", "--channel", "hello"]);
+    assert_eq!((gave["added"].clone(), gave["mode"].clone(), gave["channel"].clone()), (serde_json::json!(["spec"]), "link".into(), "hello".into()));
+    env.ok(&["worker", "skill", "add", "ren", "qa", "--copy"]);
+    let shown = env.json(&["worker", "show", "ren"]);
+    assert_eq!(
+        shown["skills"],
+        serde_json::json!([{ "name": "qa", "source": "copied" }, { "name": "spec", "source": "linked" }]),
+        "{shown}"
+    );
+    assert!(env.ok(&["worker", "show", "ren"]).contains("Skills of its own: qa (copied), spec (linked)"));
+    // Nothing twice, nothing made up, all or nothing.
+    assert!(env.fails(&["worker", "skill", "add", "ren", "spec"], 1).contains("already has spec"));
+    assert!(env.fails(&["worker", "skill", "add", "ren", "nope"], 1).contains("No skill nope"));
+    assert!(env.fails(&["worker", "skill", "add", "kit", "spec", "nope"], 1).contains("No skill nope"));
+    assert_eq!(env.json(&["worker", "show", "kit"])["skills"], serde_json::json!([]));
+
+    // The company library: then every bot has it, so a bot can't be given it again.
+    env.ok(&["company", "skill", "add", "spec", "--channel", "hello"]);
+    assert!(env.company().join("skills/spec").symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(env.fails(&["worker", "skill", "add", "kit", "spec"], 1).contains("from the company library"));
+
+    // A bot's run records it too, as the bot.
+    let agent = session_file(&env, "claude", "ren");
+    let out = env
+        .cmd(&["--json", "worker", "skill", "remove", "ren", "qa", "--channel", "hello"])
+        .env("LOOMFOX_SESSION", &agent)
+        .env("LOOMFOX_FOX", "ren")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!env.company().join("foxes/ren/skills/qa").exists());
+    let posts: Vec<serde_json::Value> = std::fs::read_to_string(hello.join("messages.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let said: Vec<(&str, &str)> = posts.iter().map(|post| (post["by"].as_str().unwrap(), post["text"].as_str().unwrap())).collect();
+    assert_eq!(
+        said,
+        [
+            ("loomfox:note", "Added to Ren: spec"),
+            ("loomfox:note", "Added to the company library: spec"),
+            ("ren", "Removed from Ren: qa"),
+        ]
+    );
+    assert_eq!(posts[2]["skills"], serde_json::json!({ "to": "ren", "removed": ["qa"] }));
 }

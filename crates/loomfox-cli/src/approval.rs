@@ -148,7 +148,7 @@ fn describe(here: &Here, item: &Approval) -> String {
 
 /// The channel an approval goes to: the one named (it must exist), else the one whose post
 /// woke the asking session's run, if one did.
-fn channel_or_runs(here: &Here, named: Option<String>, session: Option<&usage::Session>) -> Result<Option<String>> {
+pub(crate) fn channel_or_runs(here: &Here, named: Option<String>, session: Option<&usage::Session>) -> Result<Option<String>> {
     if let Some(name) = named {
         let name = name.trim_start_matches('#').to_string();
         if loomfox_core::channel::get(&here.company.path, &name).is_none() {
