@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, StyledText, Window,
     div, prelude::*, px, relative,
 };
 use loomfox_core::activity::verb;
@@ -17,6 +17,7 @@ use loomfox_core::usage::Run;
 use crate::shell::templates::companies::{Page, dollars, limit_usd, quiet};
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::organisms::home_work::row_state;
+use crate::shell::organisms::selectable_text;
 use crate::shell::molecules::task_state::{glyph_badge, glyph_word, run_outcome, state_badge};
 use loomfox_core::task_state::TaskState;
 use loomfox_core::time::{age, ago};
@@ -1495,7 +1496,7 @@ impl Shell {
         };
         // (time, element) pairs, sorted.
         let mut items: Vec<(u64, AnyElement)> = Vec::new();
-        for message in &data.chat {
+        for (n, message) in data.chat.iter().enumerate() {
             let when = loomfox_core::time::parse_rfc3339(&message.ts).unwrap_or(0);
             items.push((
                 when,
@@ -1516,7 +1517,11 @@ impl Shell {
                                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name_of(&message.by)))
                                     .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(gpui::rgb(0x6f6e72)).child(ago(when, now))),
                             )
-                            .child(div().text_sm().line_height(px(21.0)).child(message.text.clone())),
+                            .child(div().text_sm().line_height(px(21.0)).child(selectable_text::text(
+                                &self.ch.select,
+                                format!("tp-msg-{n}"),
+                                StyledText::new(SharedString::from(message.text.clone())),
+                            ))),
                     )
                     .into_any_element(),
             ));
@@ -1677,8 +1682,12 @@ impl Shell {
                     .text_xs()
                     .font_features(crate::tokens::fonts::numeric())
                     .text_color(theme.muted_foreground)
-                    .child(div().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
-                    .child(format!("{words} · {}", ago(when, now)))
+                    .child(div().flex_none().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
+                    .child(div().min_w_0().child(selectable_text::text(
+                        &self.ch.select,
+                        format!("tp-event-{ix}"),
+                        StyledText::new(SharedString::from(format!("{words} · {}", ago(when, now)))),
+                    )))
                     .into_any_element(),
             ));
         }
@@ -1723,7 +1732,7 @@ impl Shell {
         if items.is_empty() {
             return quiet("No messages yet. Write below to give the bot a note.", theme);
         }
-        div().flex().flex_col().gap_4().children(items.into_iter().map(|(_, item)| item)).into_any_element()
+        selectable_text::area(&self.ch.select, "tp-chat", div().flex().flex_col().gap_4().children(items.into_iter().map(|(_, item)| item)), cx)
     }
 
     /// The reply box: who it goes to, the hint, Send.

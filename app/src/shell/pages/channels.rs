@@ -3053,7 +3053,10 @@ impl Shell {
                 .gap_3()
                 .mt_1()
                 .child(self.answer_actions(post, &format!("note-{ix}"), &pinned, theme, cx))
-                .children(sent_line(&sent_to).map(|line| probed(format!("nt-sent-{ix}"), div().text_xs().text_color(theme.muted_foreground).child(line))))
+                .children(sent_line(&sent_to).map(|line| {
+                    let line = selectable_text::text(&self.ch.select, format!("sent-{}", post.id), StyledText::new(SharedString::from(line)));
+                    probed(format!("nt-sent-{ix}"), div().text_xs().text_color(theme.muted_foreground).child(line))
+                }))
                 .when(!company.channels.is_empty(), |this| this.child(menu)),
                 ))
                 .into_any_element();
@@ -3585,8 +3588,12 @@ impl Shell {
                 .pl(px(40.0))
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(div().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
-                .child(format!("{} · {}", post.text, clock(when)))
+                .child(div().flex_none().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().child(selectable_text::text(
+                    &self.ch.select,
+                    format!("post-{}", post.id),
+                    StyledText::new(SharedString::from(format!("{} · {}", post.text, clock(when)))),
+                )))
                 .into_any_element();
         }
         let you = post.by == GOD;
@@ -3721,12 +3728,12 @@ impl Shell {
                     // Named nobody: it went to the lead (see `channel::lead`).
                     .when_some(post.lead.as_ref(), |this, lead| {
                         let lead = company.profile(lead).map(|fox| fox.name.clone()).unwrap_or_else(|| lead.clone());
-                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&post.id, format!("{lead} will hand this out"), arrived, theme, cx)))
+                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&self.ch.select, &format!("lead-{}", post.id), format!("{lead} will hand this out"), arrived, theme, cx)))
                     })
                     // Named nobody: it went to every bot in the channel.
                     .when(post.to_all, |this| {
                         let names: Vec<String> = post.mentions.iter().map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone())).collect();
-                        this.child(probed(format!("ch-all-{ix}"), relay_line(&post.id, format!("Sent to {}", and_list(&names)), arrived, theme, cx)))
+                        this.child(probed(format!("ch-all-{ix}"), relay_line(&self.ch.select, &format!("sent-{}", post.id), format!("Sent to {}", and_list(&names)), arrived, theme, cx)))
                     })
                     .children(footer),
             )
@@ -3839,7 +3846,13 @@ impl Shell {
             .items_center()
             .gap_3()
             .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.to_string()))
-            .child(chat::card_text(task.title.clone(), Some(line), theme))
+            .child(chat::card_text(
+                selectable_text::text(&self.ch.select, format!("card-{key}"), StyledText::new(SharedString::from(task.title.clone()))),
+                (!line.is_empty()).then(|| {
+                    selectable_text::text(&self.ch.select, format!("card-line-{key}"), StyledText::new(SharedString::from(line))).into_any_element()
+                }),
+                theme,
+            ))
             .child(task_badge(company, task, format!("ch-task-{key}"), theme, cx))
             .child(probed(
                 format!("ch-task-open-{key}"),
@@ -4646,14 +4659,15 @@ fn and_list(names: &[String]) -> String {
     }
 }
 
-fn relay_line(id: &str, words: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
+fn relay_line(select: &TextSelection, id: &str, words: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
+    // Selectable once typed in (`id` keys it among the list's pieces).
     let line = |arrow_nudge: f32, words: String| {
         div()
             .flex()
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().ml(px(arrow_nudge)).mr(px(4.0 - arrow_nudge)).child("→"))
-            .child(words)
+            .child(div().min_w_0().child(selectable_text::text(select, id.to_string(), StyledText::new(SharedString::from(words)))))
     };
     if !arrived {
         return line(0.0, words).into_any_element();
