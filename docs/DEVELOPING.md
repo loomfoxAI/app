@@ -411,6 +411,11 @@ reload happens where it is caused:
 - Git reads run with `GIT_OPTIONAL_LOCKS=0`, so `git status` never refreshes a repository's
   index file.
 
+Closing a tab or dismissing a session from Needs you writes one record
+(`run_end::close_session`): the exit line with `"how":"closed"` while its program ran, else the
+`closed` mark once; its run ends as closed by you. A program that had failed keeps its "Failed
+(exit N)".
+
 #### The end of a run (`run_end`)
 
 Three records say a session is over: the exit line, the session host's `exited`, and its
