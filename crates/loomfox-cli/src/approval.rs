@@ -97,6 +97,11 @@ pub fn approval_json(here: &Here, item: &Approval) -> Value {
             "detail": step.detail,
             "used": step.used,
         })),
+        "connector": item.connector.as_ref().map(|ask| json!({
+            "id": ask.id,
+            "worker": ask.fox,
+            "access": ask.access,
+        })),
         "body": item.body,
         "file": item.file,
     })
@@ -124,6 +129,9 @@ fn describe(here: &Here, item: &Approval) -> String {
             hire.budget_usd.map(|usd| format!("${usd:.0} / month")).unwrap_or_else(|| "none".into()),
             hire.why,
         ));
+    }
+    if let Some(ask) = &item.connector {
+        text.push_str(&format!("Connector: {} for {}, {}\n", ask.id, here.fox_name(&ask.fox), access_words(&ask.access)));
     }
     if let Some(step) = &item.browser {
         text.push_str(&format!(
@@ -376,4 +384,74 @@ pub fn usage(global: &Global, month: Option<String>) -> Result<Out> {
         );
     }
     Ok(Out::new(text, json!({ "month": month, "foxes": rows, "workers": rows, "lines": lines.len() })))
+}
+
+/// `loomfox connector …`: the connectors list, and a bot's ask for one of them.
+pub fn connector(global: &Global, command: crate::cli::ConnectorCommand) -> Result<Out> {
+    use loomfox_core::worker;
+    let here = context::company(global)?;
+    match command {
+        crate::cli::ConnectorCommand::List => {
+            let have: Vec<String> = worker::usable_connectors(&here.company.path).into_iter().map(|connector| connector.id).collect();
+            let mut text = String::new();
+            let mut items = Vec::new();
+            for entry in worker::catalog() {
+                let has = have.contains(&entry.id);
+                text.push_str(&format!(
+                    "{:<12} {:<12} {}{}\n",
+                    entry.id,
+                    entry.name,
+                    entry.access.join(", "),
+                    if has { "  (the company has it)" } else { "" }
+                ));
+                items.push(json!({ "id": entry.id, "name": entry.name, "access": entry.access, "company_has": has }));
+            }
+            Ok(Out::new(text, Value::Array(items)))
+        },
+        crate::cli::ConnectorCommand::Request { id, access, why, fox, channel } => {
+            let entry = worker::entry(&id).ok_or_else(|| {
+                let ids: Vec<&str> = worker::catalog().iter().map(|entry| entry.id.as_str()).collect();
+                Fail::from(format!("{id} isn't in the connectors list: {}.", ids.join(", ")))
+            })?;
+            let session = agent_session();
+            let from = session
+                .as_ref()
+                .and_then(|session| session.fox.clone())
+                .ok_or("Only a bot asks for a connector; you can give one on the bot's Connectors tab.")?;
+            let fox = here.fox(fox.as_deref().unwrap_or(&from))?;
+            if worker::worker_connectors(&here.company.path, &fox.id).iter().any(|(connector, level)| connector.id == entry.id && *level == access) {
+                return Err(format!("{} already has {} ({access}).", fox.name, entry.name).into());
+            }
+            let channel = channel_or_runs(&here, channel, session.as_ref())?;
+            let made = approval::create(
+                &here.company.path,
+                &NewApproval {
+                    kind: Kind::Connector,
+                    title: format!("Connect {}", entry.name),
+                    summary: why.trim().to_string(),
+                    on_approval: format!("{} gets {} ({}).", fox.name, entry.name, access_words(&access)),
+                    requested_by: from,
+                    channel,
+                    connector: Some(approval::ConnectorAsk { id: entry.id.clone(), fox: fox.id.clone(), access }),
+                    ..NewApproval::default()
+                },
+            )?;
+            Ok(Out::new(
+                format!(
+                    "Asked the user: approval #{} ({}). {} can use it once it is approved; check with `loomfox approval show {}`.",
+                    made.n, made.title, fox.name, made.n
+                ),
+                approval_json(&here, &made),
+            ))
+        },
+    }
+}
+
+/// An access level in words: "read only", "asks before changing", "read and write".
+pub fn access_words(level: &str) -> &'static str {
+    match level {
+        "read" => "read only",
+        "ask" => "asks before changing",
+        _ => "read and write",
+    }
 }

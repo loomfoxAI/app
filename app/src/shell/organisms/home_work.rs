@@ -1294,6 +1294,7 @@ pub(in crate::shell) fn approval_chip(kind: Kind) -> Option<&'static str> {
         Kind::Publish => Some("Approve"),
         Kind::Hire => Some("Hire"),
         Kind::Budget => Some("Budget"),
+        Kind::Connector => Some("Connect"),
         Kind::Decision | Kind::Browser => None,
     }
 }

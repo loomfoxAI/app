@@ -188,6 +188,8 @@ fn agent_context_is_json_covering_every_command() {
         "company show",
         "company skill add",
         "company skill remove",
+        "connector list",
+        "connector request",
         "project list",
         "project show",
         "project create",
@@ -271,7 +273,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 87, "a command was added: list it above too");
+    assert_eq!(commands.len(), 89, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -1647,4 +1649,31 @@ fn skills_are_given_and_taken_and_worker_show_lists_them() {
         ]
     );
     assert_eq!(posts[2]["skills"], serde_json::json!({ "to": "ren", "removed": ["qa"] }));
+}
+
+#[test]
+fn a_bot_asks_for_a_connector_and_your_approval_gives_it() {
+    let env = Env::new();
+    assert!(env.ok(&["connector", "list"]).contains("notion"));
+    // Only a bot asks.
+    assert!(env.fails(&["connector", "request", "notion", "--access", "read", "--why", "x"], 1).contains("Only a bot"));
+    let agent = session_file(&env, "claude", "ren");
+    let as_agent = |args: &[&str]| {
+        let mut command = env.cmd(args);
+        command.env("LOOMFOX_SESSION", &agent).env("LOOMFOX_FOX", "ren");
+        command.output().unwrap()
+    };
+    let refused = as_agent(&["connector", "request", "mailchimp", "--access", "read", "--why", "x"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("isn't in the connectors list"));
+    let out = as_agent(&["--json", "connector", "request", "notion", "--access", "ask", "--why", "The launch notes live in Notion."]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let asked: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((asked["kind"].as_str(), asked["title"].as_str()), (Some("connector"), Some("Connect Notion")));
+    assert_eq!(asked["connector"], serde_json::json!({ "id": "notion", "worker": "ren", "access": "ask" }));
+    let n = asked["number"].to_string();
+    assert!(env.ok(&["approval", "show", &n]).contains("Connector: notion for Ren, asks before changing"));
+    env.ok(&["approval", "approve", &n]);
+    let fox = std::fs::read_to_string(env.company().join("foxes/ren/fox.toml")).unwrap();
+    assert!(fox.contains("notion") && fox.contains("ask"), "{fox}");
+    assert!(env.ok(&["connector", "list"]).contains("(the company has it)"));
 }

@@ -89,7 +89,10 @@ loomfox approval show 4                                # status: pending, approv
 - Hiring: `loomfox worker create --name … --role … --reports-to ID --why "…"` from a bot
   files a hire approval. The new bot waits ("pending") and can't take tasks until the user
   approves.
-- Both land in the channel whose post woke your run, if one did, as a card the user can act
+- A connector you need (an app's MCP server): `loomfox connector list` shows the ids, then
+  `loomfox connector request notion --access read --why "…"` (`ask`: you ask before changing
+  anything there; `write`). The user's Connect gives it to you; your next session has it.
+- These land in the channel whose post woke your run, if one did, as a card the user can act
   on there; `--channel NAME` picks another.
 - Never run `approval approve`, `decline`, `request-changes` or `snooze`: only the user decides
   ("Only you can decide approvals." is the answer you get).

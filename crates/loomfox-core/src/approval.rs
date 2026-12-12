@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! +++
-//! kind = "publish"                    # publish, hire, budget, decision or browser
+//! kind = "publish"                    # publish, hire, budget, decision, browser or connector
 //! title = "Publish Episode 15 to YouTube"
 //! summary = "Eight-minute episode, three acts."
 //! on_approval = "Bram uploads it as public and posts the link."
@@ -37,6 +37,11 @@
 //! url = "https://kilnsupply.example.com/quote"
 //! detail = "Click “Request a quote”"
 //! used = false                        # an approved step, once taken
+//!
+//! [connector]                         # kind = "connector" only: approving gives it to the bot
+//! id = "mailchimp"                    # a connectors list id
+//! fox = "wren"
+//! access = "read"                     # read, ask or write
 //! +++
 //!
 //! Anything else the fox wants you to read, in markdown.
@@ -67,10 +72,12 @@ pub enum Kind {
     Decision,
     /// A step in the Loomfox browser that a worker's browser rules say to ask about.
     Browser,
+    /// A connector from the connectors list that a worker asks to be given.
+    Connector,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Self::Publish, Self::Hire, Self::Budget, Self::Decision, Self::Browser];
+    pub const ALL: [Kind; 6] = [Self::Publish, Self::Hire, Self::Budget, Self::Decision, Self::Browser, Self::Connector];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -79,6 +86,7 @@ impl Kind {
             Self::Budget => "budget",
             Self::Decision => "decision",
             Self::Browser => "browser",
+            Self::Connector => "connector",
         }
     }
 
@@ -90,6 +98,7 @@ impl Kind {
             Self::Budget => "Approve and raise",
             Self::Decision => "Approve",
             Self::Browser => "Allow",
+            Self::Connector => "Connect",
         }
     }
 
@@ -97,7 +106,7 @@ impl Kind {
         Self::ALL
             .into_iter()
             .find(|kind| kind.as_str() == text)
-            .ok_or_else(|| format!("An approval's kind is publish, hire, budget, decision or browser, not {text}."))
+            .ok_or_else(|| format!("An approval's kind is publish, hire, budget, decision, browser or connector, not {text}."))
     }
 }
 
@@ -138,6 +147,15 @@ impl Status {
     pub fn decided(self) -> bool {
         matches!(self, Self::Approved | Self::ChangesRequested | Self::Declined)
     }
+}
+
+/// The connector a connector approval asks for: a connectors list id, the worker to give it to,
+/// and its access level there (`read`, `ask` or `write`, as on the worker's Connectors tab).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectorAsk {
+    pub id: String,
+    pub fox: String,
+    pub access: String,
 }
 
 /// The fox a hire approval proposes.
@@ -255,6 +273,8 @@ struct Meta {
     workflow: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     browser: Option<BrowserStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connector: Option<ConnectorAsk>,
 }
 
 /// An approval, read from its file.
@@ -285,6 +305,7 @@ pub struct Approval {
     /// A workflow run waiting on it: `{workflow}/{run}`. Its Request changes is "Send back".
     pub workflow: Option<String>,
     pub browser: Option<BrowserStep>,
+    pub connector: Option<ConnectorAsk>,
     pub body: String,
     pub file: PathBuf,
 }
@@ -325,6 +346,7 @@ pub struct NewApproval {
     /// A workflow run waiting on it: `{workflow}/{run}`. Its Request changes is "Send back".
     pub workflow: Option<String>,
     pub browser: Option<BrowserStep>,
+    pub connector: Option<ConnectorAsk>,
     pub body: String,
 }
 
@@ -378,6 +400,7 @@ fn from(n: u32, stem: String, meta: Meta, body: String, file: PathBuf) -> Approv
         mail: meta.mail,
         workflow: meta.workflow,
         browser: meta.browser,
+        connector: meta.connector,
         body,
         file,
     }
@@ -438,6 +461,16 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
     if new.kind == Kind::Browser && new.browser.is_none() {
         return Err("A browser approval needs the step it asks about.".into());
     }
+    match (new.kind, &new.connector) {
+        (Kind::Connector, None) => return Err("A connector approval needs the connector it asks for.".into()),
+        (Kind::Connector, Some(ask)) => {
+            crate::worker::entry(&ask.id).ok_or_else(|| format!("{} isn't in the connectors list.", ask.id))?;
+            if !matches!(ask.access.as_str(), "read" | "ask" | "write") {
+                return Err(format!("A connector's access is read, ask or write, not {}.", ask.access));
+            }
+        },
+        _ => {},
+    }
     let dir = dir(company);
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let clean = |text: &str| text.trim().to_string();
@@ -460,6 +493,7 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         mail: new.mail.clone(),
         workflow: some(&new.workflow),
         browser: new.browser.clone(),
+        connector: new.connector.clone(),
         ..Meta::default()
     };
     let text = render(&meta, &new.body)?;
@@ -531,6 +565,9 @@ pub fn decide(
             _ => {},
         }
     }
+    if let (Kind::Connector, Some(ask), Status::Approved) = (current.kind, &current.connector, status) {
+        grant_connector(company, ask)?;
+    }
     let note = note.map(str::trim).filter(|note| !note.is_empty()).map(str::to_string);
     update(&current, |meta| {
         meta.status = status;
@@ -538,6 +575,24 @@ pub fn decide(
         meta.decided_at = Some(time::now());
         meta.snoozed_until = None;
     })
+}
+
+/// Gives `ask.fox` the connector `ask.id` at its access level: the company's own if it has it,
+/// the globe's switched on for the company if the globe has it, else added from the connectors
+/// list (its URL; a local package is a choice made on the Connectors page).
+fn grant_connector(company: &Path, ask: &ConnectorAsk) -> Result<(), String> {
+    use crate::worker;
+    let entry = worker::entry(&ask.id).ok_or_else(|| format!("{} isn't in the connectors list.", ask.id))?;
+    if !worker::usable_connectors(company).iter().any(|connector| connector.id == ask.id) {
+        let globe_has = worker::globe_of(company).is_some_and(|globe| worker::globe_connectors(&globe).iter().any(|connector| connector.id == ask.id));
+        if globe_has {
+            worker::set_shared(company, &ask.id, true)?;
+        } else {
+            worker::add_connector(company, worker::Connector::from_entry(entry, false))?;
+        }
+    }
+    worker::set_connector(company, &ask.fox, &ask.id, true)?;
+    worker::set_access_level(company, &ask.fox, &ask.id, &ask.access)
 }
 
 /// Marks an approved browser step as taken, so the approval can't be used for another.
@@ -689,6 +744,35 @@ mod tests {
         assert_eq!(done.decision_note.as_deref(), Some("Go."));
         assert!(decide(company, &first, Status::Declined, None, None).unwrap_err().contains("already decided"));
         assert_eq!(get(company, "1").unwrap().status, Status::Approved);
+    }
+
+    #[test]
+    fn an_approved_connector_ask_gives_the_bot_the_connector_from_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        std::fs::create_dir_all(company.join("foxes/wren")).unwrap();
+        std::fs::write(company.join("foxes/wren/fox.toml"), "name = \"Wren\"\n").unwrap();
+        let ask = |id: &str, access: &str| NewApproval {
+            kind: Kind::Connector,
+            title: "Connect".into(),
+            requested_by: "wren".into(),
+            connector: Some(ConnectorAsk { id: id.into(), fox: "wren".into(), access: access.into() }),
+            ..NewApproval::default()
+        };
+        assert!(create(company, &ask("mailchimp", "read")).unwrap_err().contains("isn't in the connectors list"));
+        assert!(create(company, &ask("notion", "admin")).unwrap_err().contains("read, ask or write"));
+        assert!(create(company, &NewApproval { connector: None, ..ask("notion", "read") }).is_err());
+        let made = create(company, &ask("notion", "ask")).unwrap();
+        assert_eq!(get(company, "1").unwrap().connector, made.connector);
+        assert!(crate::worker::worker_connectors(company, "wren").is_empty(), "nothing given before you decide");
+        decide(company, &made, Status::Approved, None, None).unwrap();
+        let given = crate::worker::worker_connectors(company, "wren");
+        assert_eq!(given.iter().map(|(connector, level)| (connector.id.as_str(), *level)).collect::<Vec<_>>(), [("notion", "ask")]);
+        assert_eq!(crate::worker::connectors(company)[0].catalog, "notion");
+        // Declined gives nothing.
+        let other = create(company, &ask("figma", "read")).unwrap();
+        decide(company, &other, Status::Declined, None, None).unwrap();
+        assert_eq!(crate::worker::worker_connectors(company, "wren").len(), 1);
     }
 
     #[test]

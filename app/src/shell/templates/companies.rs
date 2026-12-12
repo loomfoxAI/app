@@ -927,6 +927,7 @@ impl Shell {
                     Kind::Hire => "Approve hire",
                     Kind::Browser if item.browser.as_ref().is_some_and(|step| step.action == "signin") => "I signed in",
                     Kind::Browser => "Allow once",
+                    Kind::Connector => "Connect",
                     _ => "Approve",
                 };
                 (

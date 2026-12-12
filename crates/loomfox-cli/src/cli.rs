@@ -63,6 +63,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ApprovalCommand,
     },
+    /// Connectors (MCP servers) a bot can be given: the built-in list, and a bot's ask for one,
+    /// which waits for the user's approval like any other.
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
     /// The Loomfox browser, for a bot: open pages, read them, click and fill in forms. Every
     /// step follows the bot's browser rules (Settings › the bot › Browser): it goes ahead, waits
     /// for the user's approval (exit 4), or is refused (exit 3). Needs the app open.
@@ -214,6 +220,31 @@ pub enum CompanySkillCommand {
     Remove {
         #[arg(value_name = "SKILL", required = true)]
         names: Vec<String>,
+        #[arg(long)]
+        channel: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConnectorCommand {
+    /// The connectors list: what can be asked for, by id, and which the company has.
+    List,
+    /// Ask the user to give a bot a connector from the list. Approving adds it to the company
+    /// (if it isn't there) and gives it to the bot at this access level.
+    Request {
+        /// A connectors list id (`loomfox connector list`).
+        #[arg(value_name = "ID")]
+        id: String,
+        /// read: only reads; ask: asks the user before changing anything; write: reads and writes.
+        #[arg(long, value_parser = ["read", "ask", "write"])]
+        access: String,
+        /// Why the bot needs it, for the user to read.
+        #[arg(long)]
+        why: String,
+        /// The bot to give it to. Default: the bot this session runs as.
+        #[arg(long = "for", value_name = "WORKER")]
+        fox: Option<String>,
+        /// The channel to ask in. Default: the channel whose post woke this run, if one did.
         #[arg(long)]
         channel: Option<String>,
     },
