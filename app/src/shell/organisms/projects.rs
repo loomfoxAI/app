@@ -543,6 +543,7 @@ mod tests {
             arrivals: Default::default(),
             runs: Default::default(),
             workflows: Vec::new(),
+            reviewers: Default::default(),
             workflow_runs: Default::default(),
             dispatch_usd: Default::default(),
             waitlist: None,

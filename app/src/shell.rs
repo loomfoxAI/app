@@ -288,7 +288,7 @@ impl Shell {
             mono,
             mode: CODE_MODE,
             company: 0,
-            co: Default::default(),
+            co: templates::companies::CompaniesUi { org_focus: Some(cx.focus_handle()), ..Default::default() },
             home: pages::company_home::HomeComposer::new(cx),
             tp: pages::task_page::TaskPageUi::new(cx),
             ch: pages::channels::ChannelUi::new(cx),
@@ -1081,8 +1081,7 @@ impl Shell {
             || self.co.stop.is_some()
             || self.co.changes.is_some()
             || self.co.answer.is_some()
-            || self.co.org_remove.is_some()
-            || self.co.org_move.is_some();
+            || self.co.org_remove.is_some();
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
             // code-center: a Browser tab wears Code mode's chrome there, the plain look elsewhere.
@@ -1582,7 +1581,7 @@ impl Shell {
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
+             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_undo={:?} org_drag={:?} np_source={:?} np_trust={} assign_menu={} \
              globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={}",
             self.menu.open,
             self.menu.submenu,
@@ -1668,7 +1667,8 @@ impl Shell {
                 })
                 .unwrap_or_default(),
             self.co.org_remove,
-            self.co.org_move,
+            self.co.org_undo.as_ref().map(|undo| format!("{}:{}>{}:{}s", undo.id, undo.from, undo.to, undo.left)),
+            self.co.org_drag,
             self.tasks.new_project.source,
             self.tasks.new_project.trust_hooks,
             self.tasks.assign_menu.is_some(),
