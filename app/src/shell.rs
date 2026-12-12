@@ -1242,6 +1242,8 @@ impl Shell {
     /// presses Create.
     pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        // The form itself, as "Describe who you need instead" shows it.
+        self.hire.onboard.step = None;
         let handle = gpui::Focusable::focus_handle(self.new_fox.name.read(cx), cx);
         window.focus(&handle, cx);
         if let Some(name) = name {
@@ -1260,6 +1262,8 @@ impl Shell {
     /// skills, the company's three connectors (one read only) and a budget.
     pub fn show_hire_filled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        // The form itself, as "Describe who you need instead" shows it.
+        self.hire.onboard.step = None;
         let text = [
             (&self.new_fox.name, "Wren"),
             (&self.new_fox.role, "backend engineer"),
@@ -1317,7 +1321,7 @@ impl Shell {
                     _ => TaskTab::Browser,
                 };
             },
-            // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
+            // Hire a bot: its dialog opens on its own, as on every hire. `hire-goal:<template>`
             // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
             // it yours, and `hire-page:<template>` fills the page from it.
             "hire" | "hire-goal" | "hire-face" | "hire-page" => {

@@ -17,14 +17,18 @@ const BUNDLED_MONO: &str = "JetBrains Mono";
 /// pages ask for the code font many times a frame.
 static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
+/// The bundled fonts' files: also what a monogram portrait is drawn with, so it looks the same
+/// on every machine.
+pub const BUNDLED: [&[u8]; 5] = [
+    include_bytes!("../../assets/fonts/Inter-400.ttf"),
+    include_bytes!("../../assets/fonts/Inter-500.ttf"),
+    include_bytes!("../../assets/fonts/Inter-600.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-400.ttf"),
+    include_bytes!("../../assets/fonts/JetBrainsMono-500.ttf"),
+];
+
 pub fn load(cx: &App) {
-    let fonts: Vec<Cow<'static, [u8]>> = vec![
-        Cow::Borrowed(include_bytes!("../../assets/fonts/Inter-400.ttf")),
-        Cow::Borrowed(include_bytes!("../../assets/fonts/Inter-500.ttf")),
-        Cow::Borrowed(include_bytes!("../../assets/fonts/Inter-600.ttf")),
-        Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-400.ttf")),
-        Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-500.ttf")),
-    ];
+    let fonts: Vec<Cow<'static, [u8]>> = BUNDLED.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
     // Without them GPUI falls back to the system font, so a failure is worth a line, not a crash.
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("loomfox: failed to load bundled fonts: {error:#}");

@@ -1,25 +1,25 @@
 //! Hire a bot, the short way: "What's your goal?" (a template from the loomfoxAI/bots list, or a
-//! blank bot), then "Make it yours" (a face and a name). A dialog over the Hire page; it opens by
-//! itself for a company's first hire (no bots but its CEO), and from "Browse templates" after
-//! that. Hiring here writes the bot through the Hire page's own path, with the template applied;
-//! "Customize everything" lands on that page instead, filled in.
+//! blank bot), then "Make it yours" (a face and a name). A dialog over the Hire page; every way to
+//! hire a bot opens it, and so does the page's "Browse templates". Hiring here writes the bot
+//! through the Hire page's own path, with the template applied; "Customize everything" lands on
+//! that page instead, filled in.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Hsla, Image, ImageFormat, ObjectFit, SharedString, Subscription, Window, div, img,
-    prelude::*, px, rgb,
+    AnyElement, Context, Entity, ExternalPaths, FontWeight, Hsla, Image, ImageFormat, ObjectFit, SharedString, Subscription,
+    Window, div, img, prelude::*, px, rgb,
 };
 use loomfox_core::bots::{self, Template};
 
 use crate::shell::Shell;
-use crate::shell::molecules::foxes::fox_avatar;
 use crate::shell::molecules::portraits::{Choice, SAMPLES, sample_image};
 use crate::shell::pages::onboarding::{pill_button, probed};
 use crate::tokens::brand;
-use crate::tokens::icons::{self, ARROW_UP_FROM_LINE, PLUS, ROTATE_CW, SEARCH, icon};
+use crate::tokens::fonts;
+use crate::tokens::icons::{self, ARROW_UP_FROM_LINE, PLUS, ROTATE_CW, SEARCH, SHUFFLE, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::tooltip::Tooltip;
@@ -63,7 +63,12 @@ pub(in crate::shell) struct OnboardUi {
     pub pick: Option<String>,
     pub tab: FaceTab,
     pub fox: usize,
+    /// The monogram's lettering, an index into [`MONO_STYLES`].
+    pub mono: usize,
     pub tint: usize,
+    /// Opened to hire (not from the page's "Browse templates"): Escape on the first step drops
+    /// the hire, back where it started, rather than showing the page.
+    pub cancels: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,7 +102,9 @@ impl OnboardUi {
             pick: bots::templates().first().map(|t| t.id.clone()),
             tab: FaceTab::Foxes,
             fox: 0,
+            mono: 0,
             tint: 0,
+            cancels: false,
             _subscriptions: subscriptions,
         }
     }
@@ -187,6 +194,98 @@ fn tint_png(png: &[u8], paper: u32, tint: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// How a monogram's initials are set: family, weight, size and letter spacing (both in ems of
+/// the tile), and whether they are inverted: the color on ink. Only bundled fonts, so the saved portrait is
+/// the one picked on every machine.
+pub(in crate::shell) const MONO_STYLES: [(&str, u16, f32, f32, bool); 4] = [
+    ("Inter", 600, 0.42, -0.04, false),
+    ("Inter", 400, 0.34, 0.08, false),
+    ("JetBrains Mono", 500, 0.3, 0.0, false),
+    ("Inter", 600, 0.42, -0.02, true),
+];
+
+/// The monogram's ink, dark on every tint.
+const MONO_INK: u32 = 0x1A1410;
+/// A monogram portrait's side, in pixels.
+const MONO_SIDE: u32 = 256;
+
+/// Up to two initials from `name`, a word's first letter each, uppercased; `?` when it has none.
+pub(in crate::shell) fn initials(name: &str) -> String {
+    let letters: String =
+        name.split_whitespace().filter_map(|word| word.chars().next()).take(2).flat_map(char::to_uppercase).collect();
+    if letters.is_empty() { "?".into() } else { letters }
+}
+
+/// `text` safe inside an SVG element: names are typed by people.
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `initials` in style `style` on tint `tint`, as a PNG: what the bot's portrait file will be.
+fn monogram_png(initials: &str, style: usize, tint: u32) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        for bytes in fonts::BUNDLED {
+            db.load_font_data(bytes.to_vec());
+        }
+        Arc::new(db)
+    });
+    let (family, weight, size, spacing, inverted) = MONO_STYLES[style % MONO_STYLES.len()];
+    let side = MONO_SIDE as f32;
+    let size = side * size;
+    let spacing = size * spacing;
+    // Centered on the cap height (about 0.73em in both families); the spacing trails the last
+    // letter, so the run starts half of it right.
+    let (x, y) = (side / 2.0 + spacing / 2.0, side / 2.0 + size * 0.365);
+    let (ground, ink) = if inverted { (MONO_INK, tint) } else { (tint, MONO_INK) };
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"><rect width="{side}" height="{side}" fill="#{ground:06X}"/><text x="{x}" y="{y}" text-anchor="middle" font-family="{family}" font-weight="{weight}" font-size="{size}" letter-spacing="{spacing}" fill="#{ink:06X}">{}</text></svg>"##,
+        escape_xml(initials)
+    );
+    let options = usvg::Options { fontdb: fonts.clone(), ..usvg::Options::default() };
+    let tree = usvg::Tree::from_str(&svg, &options).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(MONO_SIDE, MONO_SIDE)?;
+    resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
+    // The tile is opaque, so its premultiplied pixels are its plain ones.
+    let image = image::RgbaImage::from_raw(MONO_SIDE, MONO_SIDE, pixmap.take())?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+thread_local! {
+    /// Monograms drawn so far, by initials, style and tint.
+    static MONOGRAMS: RefCell<HashMap<(String, usize, usize), Option<Tinted>>> = RefCell::new(HashMap::new());
+}
+
+/// The monogram for `name` in style `style` on tint `tint`: the image shown, and its PNG.
+pub(in crate::shell) fn monogram(name: &str, style: usize, tint: usize) -> Option<Tinted> {
+    let letters = initials(name);
+    MONOGRAMS.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry((letters.clone(), style, tint))
+            .or_insert_with(|| {
+                monogram_png(&letters, style, TINTS[tint % TINTS.len()].1)
+                    .map(|bytes| (Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())), bytes))
+            })
+            .clone()
+    })
+}
+
 /// The four corner screws on the preview panel, as in the design.
 fn screws() -> impl Iterator<Item = gpui::Div> {
     [(true, true), (false, true), (true, false), (false, false)].into_iter().map(|(left, top)| {
@@ -255,17 +354,11 @@ fn chip(name: &str, preset: bool, mono: &SharedString) -> gpui::Div {
 }
 
 impl Shell {
-    /// Whether the company has hired no bot yet but its CEO.
-    pub(in crate::shell) fn first_hire(&self) -> bool {
-        self.current_company().is_some_and(|company| {
-            company.profiles.iter().all(|fox| fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo")))
-        })
-    }
-
-    /// Opens the dialog on its first step.
+    /// Opens the dialog on its first step, over the Hire page.
     pub(in crate::shell) fn open_onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.hire.onboard;
         ui.step = Some(Step::Goal);
+        ui.cancels = false;
         ui.search.update(cx, |input, cx| input.set_text("", window, cx));
         if ui.pick.as_deref().and_then(bots::template).is_none() {
             ui.pick = bots::templates().first().map(|t| t.id.clone());
@@ -355,7 +448,14 @@ impl Shell {
                     Choice::Upload { portrait: loomfox_core::fox::Portrait { ext: "png".into(), bytes }, image };
             },
             FaceTab::Monogram => {
-                self.new_fox.portrait.choice = Choice::Current { name: String::new(), portrait: None };
+                let name = self.hire.onboard.name.read(cx).text().to_string();
+                self.new_fox.portrait.choice = match monogram(&name, ui.mono, ui.tint) {
+                    Some((image, bytes)) => {
+                        Choice::Upload { portrait: loomfox_core::fox::Portrait { ext: "png".into(), bytes }, image }
+                    },
+                    // Not drawn: no portrait, so it shows its initial.
+                    None => Choice::Current { name: String::new(), portrait: None },
+                };
             },
             // The upload is already the form's choice.
             FaceTab::Upload => {},
@@ -447,6 +547,10 @@ impl Shell {
                         ("up", Some(Step::Goal)) => this.onboard_move(-1, cx),
                         ("enter", Some(Step::Goal)) => this.onboard_continue(window, cx),
                         ("enter", Some(Step::Face)) => this.onboard_hire(window, cx),
+                        ("escape", Some(Step::Goal)) if this.hire.onboard.cancels => {
+                            this.hire.onboard.step = None;
+                            this.close_settings(cx);
+                        },
                         ("escape", Some(Step::Goal)) => this.close_onboard(window, cx),
                         ("escape", Some(Step::Face)) => {
                             this.hire.onboard.step = Some(Step::Goal);
@@ -520,7 +624,16 @@ impl Shell {
                             .text_xs()
                             .text_color(gpui::rgb(0x8d8c90))
                             .child(div().flex().items_center().gap(px(6.0)).child(div().size(px(6.0)).rounded_full().bg(brand::fox_orange())).child("Loomfox preset"))
-                            .when(t.library.iter().any(|name| library.contains(name)), |this| this.child("Dashed: from your skills library")),
+                            .when(t.library.iter().any(|name| library.contains(name)), |this| {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(div().w(px(12.0)).h(px(1.0)).border_t_1().border_dashed().border_color(gpui::rgb(0x8d8c90)))
+                                        .child("from your skills library"),
+                                )
+                            }),
                     )
                     .child(
                         div().text_xs().text_color(theme.muted_foreground).child("Asks you before merging and before spending past its budget."),
@@ -662,21 +775,23 @@ impl Shell {
         let radius = px(size * 0.22);
         match ui.tab {
             FaceTab::Foxes => img(tinted(ui.fox, ui.tint).0).size(px(size)).rounded(radius).object_fit(ObjectFit::Cover).into_any_element(),
-            FaceTab::Monogram => fox_avatar(&ui.name.read(cx).text(), None, size),
+            FaceTab::Monogram => match monogram(&ui.name.read(cx).text(), ui.mono, ui.tint) {
+                Some((image, _)) => img(image).size(px(size)).rounded(radius).into_any_element(),
+                None => crate::shell::molecules::foxes::fox_avatar(&ui.name.read(cx).text(), None, size),
+            },
             FaceTab::Upload => match &self.new_fox.portrait.choice {
                 Choice::Upload { image, .. } => img(image.clone()).size(px(size)).rounded(radius).object_fit(ObjectFit::Cover).into_any_element(),
                 _ => div()
                     .size(px(size))
                     .rounded(radius)
-                    .border_2()
-                    .border_dashed()
-                    .border_color(gpui::rgb(0x3a3a3d))
+                    .bg(gpui::rgb(TINTS[ui.tint].1))
                     .flex()
                     .items_center()
                     .justify_center()
+                    .px_6()
                     .text_sm()
-                    .text_color(gpui::rgb(0x8d8c90))
-                    .child("Your picture")
+                    .text_color(gpui::rgb(0x3a2a1a))
+                    .child("Your picture goes here")
                     .into_any_element(),
             },
         }
@@ -699,12 +814,12 @@ impl Shell {
             .child(self.onboard_face_image(196.0, cx))
             .child(
                 div()
-                    .w(px(196.0))
+                    .w(px(220.0))
                     .pb(px(2.0))
                     .border_b_1()
                     .border_dashed()
                     .border_color(gpui::rgb(0x3a3a3d))
-                    .text_size(px(24.0))
+                    .text_size(px(28.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(brand::cream())
                     .child(probed("onboard-name", self.hire.onboard.name.clone())),
@@ -816,18 +931,47 @@ impl Shell {
                         })),
                 ))
                 .into_any_element(),
-            FaceTab::Monogram => div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(fox_avatar(&ui.name.read(cx).text(), None, 112.0))
-                .child(div().flex_1().text_sm().line_height(px(20.0)).text_color(theme.muted_foreground).child(
-                    "Its first initial, the way Loomfox shows a bot without a portrait. Change it to a picture any time in its settings.",
-                ))
-                .into_any_element(),
+            // Four letterings of its initials, on the color picked below.
+            FaceTab::Monogram => {
+                let name = ui.name.read(cx).text().to_string();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(div().flex().gap(px(10.0)).children((0..MONO_STYLES.len()).map(|ix| {
+                        let on = ui.mono == ix;
+                        let face: AnyElement = match monogram(&name, ix, ui.tint) {
+                            Some((image, _)) => img(image).size_full().rounded(px(11.0)).into_any_element(),
+                            None => div().into_any_element(),
+                        };
+                        probed(
+                            format!("onboard-mono-{ix}"),
+                            div()
+                                .id(("onboard-mono", ix))
+                                .size(px(112.0))
+                                .p(px(4.0))
+                                .rounded(px(14.0))
+                                .border_2()
+                                .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                                .bg(if on { gpui::rgb(0x1d1711) } else { gpui::rgb(0x161618) })
+                                .cursor_pointer()
+                                .child(face)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.hire.onboard.mono = ix;
+                                    cx.notify();
+                                })),
+                        )
+                    })))
+                    .child(
+                        div().text_size(px(13.0)).text_color(gpui::rgb(0x8d8c90)).child("Initials from its name, on the color you pick below."),
+                    )
+                    .into_any_element()
+            },
             FaceTab::Upload => div()
+                .id("onboard-drop")
                 .flex_1()
                 .min_h(px(220.0))
+                .px_5()
                 .rounded(px(14.0))
                 .border_2()
                 .border_dashed()
@@ -838,8 +982,20 @@ impl Shell {
                 .justify_center()
                 .gap(px(10.0))
                 .child(icon(ARROW_UP_FROM_LINE).size(px(28.0)).text_color(theme.muted_foreground))
-                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Choose a picture"))
-                .child(div().text_sm().text_color(theme.muted_foreground).child("PNG, JPEG or WebP, up to 5 MB. Square works best. Saved as its portrait."))
+                .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(brand::fox_orange()))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    if let Some(path) = paths.paths().first() {
+                        this.portrait_from_file(path.clone(), |this| &mut this.new_fox.portrait, window, cx);
+                    }
+                }))
+                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Drop a picture, or choose a file"))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_center()
+                        .text_color(theme.muted_foreground)
+                        .child("PNG, JPEG or WebP up to 5 MB, square works best. Saved as its portrait."),
+                )
                 .child(probed(
                     "onboard-upload",
                     ghost("onboard-upload", "Choose file…").on_click(cx.listener(|this, _, window, cx| {
@@ -922,7 +1078,7 @@ impl Shell {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .child(icon(ROTATE_CW).text_color(theme.muted_foreground))
+                                    .child(icon(SHUFFLE).text_color(theme.muted_foreground))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let ui = &mut this.hire.onboard;
                                         ui.tab = FaceTab::Foxes;
@@ -935,7 +1091,7 @@ impl Shell {
                     )
                     .child(body),
             )
-            .when(ui.tab == FaceTab::Foxes, |this| this.child(div().flex().justify_between().px_1().children(swatches)))
+            .when(ui.tab != FaceTab::Upload, |this| this.child(div().flex().justify_between().px_1().children(swatches)))
             .when_some(self.new_fox.error.clone(), |this, error| {
                 this.child(probed("onboard-error", div().text_xs().text_color(theme.destructive).child(error)))
             })
@@ -989,6 +1145,41 @@ mod tests {
         let want = [(sky >> 16) & 0xff, (sky >> 8) & 0xff, sky & 0xff];
         for ix in 0..3 {
             assert!((i32::from(corner[ix]) - want[ix] as i32).abs() <= 12, "{corner:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn initials_take_a_letter_from_each_of_two_words() {
+        assert_eq!(initials("juniper"), "J");
+        assert_eq!(initials("  ada   lovelace byron "), "AL");
+        assert_eq!(initials("élodie ñu"), "ÉÑ");
+        assert_eq!(initials("狐 bot"), "狐B");
+        assert_eq!(initials(""), "?");
+        assert_eq!(initials("   "), "?");
+    }
+
+    #[test]
+    fn a_name_cannot_break_the_monogram_svg() {
+        assert_eq!(escape_xml(r#"<a&"b'>"#), "&lt;a&amp;&quot;b&apos;&gt;");
+    }
+
+    #[test]
+    fn a_monogram_is_its_tint_with_dark_initials() {
+        for (style, lettering) in MONO_STYLES.iter().enumerate() {
+            let bytes = monogram_png(&initials("Ada Lovelace"), style, TINTS[5].1).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(image.dimensions(), (MONO_SIDE, MONO_SIDE));
+            let sky = TINTS[5].1;
+            let rgb = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255];
+            let (ground, ink) = if lettering.4 { (MONO_INK, sky) } else { (sky, MONO_INK) };
+            assert_eq!(image.get_pixel(4, 4).0, rgb(ground), "style {style}");
+            // The letters are drawn: the middle band holds pixels in the ink.
+            let mid = MONO_SIDE / 2;
+            let inked = (MONO_SIDE / 4..MONO_SIDE * 3 / 4)
+                .flat_map(|x| (mid - 20..mid + 20).map(move |y| (x, y)))
+                .filter(|&(x, y)| image.get_pixel(x, y).0 == rgb(ink))
+                .count();
+            assert!(inked > 100, "style {style}: {inked} inked pixels");
         }
     }
 
