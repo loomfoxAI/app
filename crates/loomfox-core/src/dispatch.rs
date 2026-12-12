@@ -62,6 +62,13 @@ impl Run {
     pub fn handle(&self) -> String {
         format!("dispatch:{}", self.n)
     }
+
+    /// A session of yours: no worker, and you started it (an agent tab in your row, or a task of
+    /// yours). It stands where you stand when it sends (`orchestrate::needs_approval`), but it is
+    /// never you: it keeps its own handle and name.
+    pub fn is_yours(&self) -> bool {
+        self.worker.is_none() && self.by.as_deref() == Some(crate::fox::GOD)
+    }
 }
 
 pub fn runs_dir(project: &Project) -> PathBuf {

@@ -1702,11 +1702,7 @@ impl Shell {
             .gap_4()
             .child(div().flex().items_center().gap_4().child(crate::shell::molecules::foxes::you_avatar(56.0, theme)).child(
                 div().flex().flex_col().gap_1().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("You")).child(
-                    div().text_sm().text_color(theme.muted_foreground).child(if reports.is_empty() {
-                        "No one reports to you yet.".to_string()
-                    } else {
-                        format!("{} report to you.", reports.join(", "))
-                    }),
+                    div().text_sm().text_color(theme.muted_foreground).child(reports_line(&reports)),
                 ),
             ))
             .child(div().text_sm().text_color(theme.muted_foreground).child(
@@ -1739,6 +1735,16 @@ impl Shell {
         self.ws.other_open = false;
         self.ws.error = None;
         self.ws.notice = None;
+    }
+}
+
+/// Who reports to you, in a sentence that agrees in number: "Rae reports to you.", "Rae and Kit
+/// report to you.", "Rae, Kit and Ivo report to you."
+fn reports_line(names: &[String]) -> String {
+    match names {
+        [] => "No one reports to you yet.".into(),
+        [one] => format!("{one} reports to you."),
+        [rest @ .., last] => format!("{} and {last} report to you.", rest.join(", ")),
     }
 }
 
@@ -1981,5 +1987,19 @@ fn site_label(policy: Policy) -> &'static str {
         Policy::Own => "Allowed",
         Policy::Ask => "Ask first",
         Policy::Never => "Blocked",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reports_line;
+
+    #[test]
+    fn who_reports_to_you_agrees_in_number() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(reports_line(&[]), "No one reports to you yet.");
+        assert_eq!(reports_line(&names(&["Rae"])), "Rae reports to you.");
+        assert_eq!(reports_line(&names(&["Rae", "Kit"])), "Rae and Kit report to you.");
+        assert_eq!(reports_line(&names(&["Rae", "Kit", "Ivo"])), "Rae, Kit and Ivo report to you.");
     }
 }
