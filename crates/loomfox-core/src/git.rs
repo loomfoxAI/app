@@ -218,6 +218,11 @@ fn command_with(dir: Option<&Path>, args: &[&str], mut hooks: Hooks, given: Opti
     if let Some(tree) = attr_tree {
         command.env("GIT_ATTR_SOURCE", tree);
     }
+    // A read writes nothing: `git status` would otherwise refresh the index file of a
+    // repository Loomfox only looks at (every reload).
+    if read {
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     Ok(command)
 }
 

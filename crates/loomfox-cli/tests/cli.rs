@@ -1943,11 +1943,17 @@ fn host_pid(env: &Env) -> i32 {
 /// A session host for `env` with its Loomfox folder at `root`, as `loomfox session-host`.
 #[cfg(unix)]
 fn start_host(env: &Env, root: &Path) {
+    start_host_in(env, root, &env.host);
+}
+
+/// [`start_host`] with its folder at `dir`.
+#[cfg(unix)]
+fn start_host_in(env: &Env, root: &Path, dir: &Path) {
     let mut child = Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
         .arg("session-host")
         .env("HOME", &env.home)
         .env("LOOMFOX_ROOT", root)
-        .env("LOOMFOX_HOST_DIR", &env.host)
+        .env("LOOMFOX_HOST_DIR", dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2080,6 +2086,35 @@ fn after_a_reboot_the_first_host_ends_every_stale_run() {
     wait_until("the stale run to end", || run_record(&env, n).ended.is_some());
     assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("host_lost"));
     assert_eq!(loomfox_core::run_end::exit_line(&file), Some((None, Some("host_lost".into()))));
+}
+
+/// A second host (another `LOOMFOX_HOST_DIR`) on the same Loomfox folder leaves the first's
+/// runs alone as it starts: they are the first host's, and it still runs them.
+#[cfg(unix)]
+#[test]
+fn a_second_host_leaves_the_first_hosts_runs() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    wait_until("the session in the host", || hosted(&env, &file).is_some());
+    backdate(&env, n);
+    let owner = run_record(&env, n).owner.expect("the host recorded the run as its own");
+    assert_eq!((owner.by.as_str(), owner.pid), ("host", host_pid(&env) as u32));
+    let second = env.home.join("second-host");
+    start_host_in(&env, &env.root, &second);
+    wait_until("the second host", || loomfox_host::client::Host::connect(&second).is_ok());
+    // Its sweep has had its moment (it runs as the host starts).
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(run_record(&env, n).ended.is_none(), "the first host's run is not the second's to end");
+    assert!(hosted(&env, &file).is_some_and(|info| info.exited.is_none()));
+    // The first host dies: then its run is over, whoever looks.
+    Process::new("kill").args(["-9", &host_pid(&env).to_string()]).status().unwrap();
+    wait_until("the first host to go", || loomfox_host::client::Host::connect(&env.host).is_err());
+    let live = loomfox_core::run_end::LiveSet::default().of_host(&second);
+    let ended = loomfox_core::run_end::reconcile_root(&env.root, Some(&live));
+    assert_eq!(ended.iter().map(|run| u64::from(run.n)).collect::<Vec<_>>(), [n]);
+    let second_pid: i32 = std::fs::read_to_string(second.join("host.pid")).unwrap().trim().parse().unwrap();
+    // It may have left already (nothing to run).
+    let _ = Process::new("kill").arg(second_pid.to_string()).stderr(std::process::Stdio::null()).status();
 }
 
 /// A session whose folder was removed under it: killed in the host, its run ended.

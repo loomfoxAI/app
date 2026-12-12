@@ -1315,6 +1315,7 @@ mod tests {
             started: String::new(),
             ended: Some(time::now()),
             ended_how: None,
+            owner: None,
             memory_base: None,
             memory: None,
             memory_conflict: Some(conflict.clone()),

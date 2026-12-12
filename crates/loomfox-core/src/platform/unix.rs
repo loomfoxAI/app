@@ -79,6 +79,13 @@ pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
     own_group(command).spawn()
 }
 
+pub fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // SAFETY: signal 0 sends nothing; it only checks the process exists. EPERM means it does
+    // (another user's).
+    unsafe { libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
 pub fn kill_group(pid: u32) {
     let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{pid}")]).stderr(Stdio::null()).status();
 }

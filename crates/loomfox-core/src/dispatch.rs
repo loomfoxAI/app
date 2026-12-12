@@ -20,6 +20,18 @@ in this terminal reaches nobody.";
 /// launches can never get the same one.
 const CLAIMS: &str = ".dispatches";
 
+/// What runs a dispatch's program.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Owner {
+    /// `host` (a session host) or `app` (an app's own terminal).
+    pub by: String,
+    /// The pid of the host or app.
+    pub pid: u32,
+    /// The host's folder (`LOOMFOX_HOST_DIR`), canonical; None for an app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     pub n: u32,
@@ -58,6 +70,12 @@ pub struct Run {
     /// Set by `done`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_conflict: Option<PathBuf>,
+    /// What runs its program ([`crate::run_end::claim`]): a session host (by folder and pid)
+    /// or an app running it in its own terminal. Only that one's word, or its pid being gone,
+    /// ends the run as lost ([`crate::run_end::reconcile`]). None: not started yet, or from
+    /// before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
     #[serde(skip)]
     pub file: PathBuf,
 }
@@ -137,6 +155,7 @@ pub fn start(company: &Path, new: NewRun) -> Result<Run, String> {
         started: time::now(),
         ended: None,
         ended_how: None,
+        owner: None,
         memory_base,
         memory,
         memory_conflict: None,
@@ -397,6 +416,7 @@ mod tests {
             started: String::new(),
             ended: ended.map(str::to_string),
             ended_how: None,
+            owner: None,
             memory_base: Some(base),
             memory: None,
             memory_conflict: conflict.then(|| runs.join(format!("{n}.conflict.md"))),
