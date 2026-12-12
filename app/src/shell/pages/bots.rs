@@ -170,14 +170,23 @@ fn roleless(fox: &FoxView) -> bool {
     fox.role.as_deref().is_none_or(|role| role.trim().is_empty())
 }
 
-/// When the bot last did anything: its sessions' last reports and its activity events.
+/// Whether an event is something the bot did: its own (never a budget line the app writes),
+/// or its work on a task, whoever logged it. Being hired, assigned or paused isn't activity.
+pub(in crate::shell) fn did(event: &Event, id: &str) -> bool {
+    use loomfox_core::activity::verb;
+    const WORK: [&str; 7] = [verb::STARTED, verb::REVIEW, verb::DONE, verb::ASKED, verb::STOPPED, verb::FAILED, verb::INTERRUPTED];
+    let budget = matches!(event.verb.as_str(), verb::BUDGET_ALERT | verb::BUDGET_PAUSED);
+    !budget && (event.by == id || (event.fox.as_deref() == Some(id) && WORK.contains(&event.verb.as_str())))
+}
+
+/// When the bot last did anything: its sessions' last reports and what it did ([`did`]).
 pub(in crate::shell) fn last_seen(fox: &FoxView, company: &CompanyView) -> Option<u64> {
     let runs = company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).map(|run| run.last.max(run.started));
     let events = company
         .home
         .activity
         .iter()
-        .filter(|event| event.fox.as_deref() == Some(fox.id.as_str()) || event.by == fox.id)
+        .filter(|event| did(event, &fox.id))
         .filter_map(|event| loomfox_core::time::parse_rfc3339(&event.ts));
     runs.chain(events).filter(|at| *at > 0).max()
 }
@@ -1201,6 +1210,30 @@ mod tests {
         assert!(roleless(&fox("pip", None, GOD)));
         assert!(roleless(&fox("pip", Some("  "), GOD)));
         assert!(!roleless(&reed));
+    }
+
+    #[test]
+    fn last_active_counts_only_what_the_bot_did() {
+        use loomfox_core::activity::verb;
+        let event = |by: &str, verb: &str, fox: Option<&str>| Event {
+            ts: "2026-12-12T00:00:00Z".into(),
+            by: by.into(),
+            verb: verb.into(),
+            fox: fox.map(str::to_string),
+            ..Event::default()
+        };
+        assert!(did(&event("fern", verb::STARTED, Some("fern")), "fern"));
+        assert!(did(&event(GOD, verb::STARTED, Some("fern")), "fern"), "work you started for it");
+        assert!(did(&event("fern", verb::HIRE_PROPOSED, Some("pip")), "fern"), "its own proposal");
+        assert!(!did(&event(GOD, verb::HIRED, Some("pip")), "pip"), "being hired");
+        assert!(!did(&event(GOD, verb::ASSIGNED, Some("pip")), "pip"), "being given a task");
+        assert!(!did(&event(GOD, verb::BUDGET_ALERT, Some("wren")), "wren"));
+        assert!(!did(&event("wren", verb::BUDGET_PAUSED, Some("wren")), "wren"));
+        let company = CompanyView {
+            home: crate::data::HomeView { activity: vec![event(GOD, verb::BUDGET_ALERT, Some("wren"))], ..Default::default() },
+            ..CompanyView::default()
+        };
+        assert_eq!(last_seen(&fox("wren", None, GOD), &company), None);
     }
 
     #[test]
