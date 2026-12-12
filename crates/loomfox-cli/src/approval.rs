@@ -146,6 +146,19 @@ fn describe(here: &Here, item: &Approval) -> String {
     text
 }
 
+/// The channel an approval goes to: the one named (it must exist), else the one whose post
+/// woke the asking session's run, if one did.
+fn channel_or_runs(here: &Here, named: Option<String>, session: Option<&usage::Session>) -> Result<Option<String>> {
+    if let Some(name) = named {
+        let name = name.trim_start_matches('#').to_string();
+        if loomfox_core::channel::get(&here.company.path, &name).is_none() {
+            return Err(format!("No channel #{name}.").into());
+        }
+        return Ok(Some(name));
+    }
+    Ok(session.and_then(|session| loomfox_core::dispatch::for_session(&here.company, &session.file)).and_then(|run| run.channel))
+}
+
 /// Files a hire approval for `new` (made now as a pending fox, so the chart shows it waiting).
 pub fn request_hire(
     here: &Here,
@@ -153,6 +166,7 @@ pub fn request_hire(
     new: fox::NewFox,
     why: String,
     budget_usd: Option<u32>,
+    channel: Option<String>,
 ) -> Result<Out> {
     let from = session.fox.clone().unwrap_or_default();
     if let Ok(asker) = here.fox(&from)
@@ -164,7 +178,8 @@ pub fn request_hire(
         here.fox(&new.reports_to)?;
     }
     let trash = loomfox_core::project::trash_dir();
-    let (filed, id) = approval::file_hire(&here.company.path, &new, &why, budget_usd, &from, trash.as_deref())?;
+    let channel = channel_or_runs(here, channel, Some(session))?;
+    let (filed, id) = approval::file_hire(&here.company.path, &new, &why, budget_usd, &from, channel, trash.as_deref())?;
     Ok(Out::new(
         format!(
             "Hiring needs the user's approval: filed approval #{} ({}). {} ({id}) waits until it is approved; \
@@ -259,6 +274,7 @@ pub fn approval(global: &Global, command: ApprovalCommand) -> Result<Out> {
                 .or_else(|| std::env::var("LOOMFOX_FOX").ok().filter(|fox| !fox.is_empty()))
                 .ok_or("Say who asks: --from WORKER (a session running as a bot gets it from LOOMFOX_FOX).")?;
             here.fox(&from)?;
+            let channel = channel_or_runs(&here, channel, agent_session().as_ref())?;
             if let Some(project) = &project {
                 here.project(project)?;
             }

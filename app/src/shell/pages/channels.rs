@@ -221,6 +221,8 @@ pub(in crate::shell) struct ChannelUi {
     pub reading: Vec<Reading>,
     pub sending: bool,
     pub pending: Option<Pending>,
+    /// The hire proposal whose Details is open beside the stream, by approval number.
+    pub proposal: Option<u32>,
     /// The stream's scroll and the thread's: they go to the bottom when your post or a bot
     /// you woke appears there.
     pub scroll: gpui::ScrollHandle,
@@ -276,6 +278,7 @@ impl ChannelUi {
             reading: Vec::new(),
             sending: false,
             pending: None,
+            proposal: None,
             scroll: gpui::ScrollHandle::new(),
             thread_scroll: gpui::ScrollHandle::new(),
             link_menu: false,
@@ -1702,8 +1705,29 @@ impl Shell {
         let mut body: Vec<AnyElement> = Vec::new();
         let mut last_day = String::new();
         let owners = card_owners(posts.iter().filter(|post| post.in_channel()));
+        // Approvals filed here sit among the posts at their own times.
+        let mut cards = crate::shell::organisms::chat_cards::stream_cards(&company.home.approvals, &item.name).into_iter().peekable();
+        let mut card_rows = |before: Option<u64>, body: &mut Vec<AnyElement>, last_day: &mut String, cx: &mut Context<Self>| {
+            while let Some((at, card)) = cards.next_if(|(at, _)| before.is_none_or(|before| *at <= before)) {
+                let day = crate::shell::organisms::home_work::day_word(at, now);
+                if day != *last_day {
+                    body.push(day_divider(&day, theme));
+                    *last_day = day;
+                }
+                use crate::shell::organisms::chat_cards::StreamCard;
+                let n = match card {
+                    StreamCard::Ask(n) | StreamCard::Joined(n) => n,
+                };
+                let Some(ask) = company.home.approvals.iter().find(|ask| ask.n == n) else { continue };
+                match card {
+                    StreamCard::Ask(_) => body.push(self.approval_post(company, ask, now, theme, cx)),
+                    StreamCard::Joined(_) => body.extend(self.joined_post(company, ask, theme, cx)),
+                }
+            }
+        };
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.in_channel()) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+            card_rows(Some(when), &mut body, &mut last_day, cx);
             let day = crate::shell::organisms::home_work::day_word(when, now);
             if day != last_day {
                 body.push(day_divider(&day, theme));
@@ -1799,13 +1823,13 @@ impl Shell {
                 .then(|| div().flex().flex_col().gap_1().children(replies_line).children(draft_chip.map(|chip| div().mt_1().child(chip))).into_any_element());
             body.push(self.post_row(company, post, ix, open, &known, &owners, footer, theme, cx));
         }
+        card_rows(None, &mut body, &mut last_day, cx);
         // Your post on its way, then the bots your mention woke, at the foot of the stream.
         body.extend(self.pending_row(company, name, None, theme, cx));
         body.extend(self.waking_rows(company, name, None, theme, cx));
         if body.is_empty() {
             body.push(quiet("No messages yet. @-mention a bot to hand them work.", theme));
         }
-        let asks = self.channel_asks(company, name, now, theme, cx);
         let main = div()
             .flex_1()
             .min_w_0()
@@ -1829,13 +1853,15 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .children(asks)
                     .children(self.heads_up(false, theme))
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
                     .child(self.channel_composer(company, false, &format!("Message #{} · @ to call a bot", item.name), theme, cx)),
             );
         let side = self.direct.side.as_deref().filter(|side| *side == name).and_then(|_| self.direct_side_panel(company, theme, cx));
-        let panel = side
+        // A hire proposal's Details first: it is what you just opened.
+        let panel = self
+            .proposal_panel(company, theme, cx)
+            .or(side)
             .or_else(|| {
                 self.ch.thread.clone().and_then(|root| {
                     let first = posts.iter().find(|post| post.id == root)?;
@@ -1844,60 +1870,6 @@ impl Shell {
             })
             .or_else(|| self.ch.panel.map(|view| self.channel_panel(company, item, &tasks, view, theme, cx)));
         div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
-    }
-
-    /// Approvals asked in the channel that wait for you, each with Approve and Request changes
-    /// (which opens the approval's card, where you say what to change).
-    fn channel_asks(&self, company: &CompanyView, name: &str, now: u64, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mono = self.mono.clone();
-        company
-            .home
-            .approvals
-            .iter()
-            .filter(|ask| ask.channel.as_deref().map(|channel| channel.trim_start_matches('#')) == Some(name) && ask.waiting(now))
-            .take(2)
-            .map(|ask| {
-                let n = ask.n;
-                probed(
-                    format!("ch-ask-{n}"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(brand::fox_orange().opacity(0.4))
-                        .bg(brand::panel_raised())
-                        .child(div().flex_none().size(px(8.0)).rounded_full().bg(brand::fox_orange()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(ask.title.clone()))
-                                .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("Waiting for your approval")),
-                        )
-                        .child(probed(
-                            format!("ch-ask-approve-{n}"),
-                            Button::new(("ch-ask-approve", n as usize), ask.kind.approve_label())
-                                .size(ButtonSize::Sm)
-                                .rounded_full()
-                                .on_click(cx.listener(move |this, _, _, cx| this.decide(n, loomfox_core::approval::Status::Approved, None, cx))),
-                        ))
-                        .child(probed(
-                            format!("ch-ask-open-{n}"),
-                            Button::new(("ch-ask-open", n as usize), "Request changes")
-                                .variant(ButtonVariant::Outline)
-                                .size(ButtonSize::Sm)
-                                .rounded_full()
-                                .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
-                        )),
-                )
-            })
-            .collect()
     }
 
     /// The channel's details at the right: who is in it (with Invite a bot), the tasks its posts
@@ -2670,6 +2642,14 @@ impl Shell {
             self.ch.pending = Some(Pending { channel, thread: thread.clone(), also: false, text: text.to_string(), failed });
         }
         if thread.is_some() { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// For screenshots: the channel's side panel closed and its stream at the bottom.
+    #[cfg(feature = "screenshot")]
+    pub(crate) fn screenshot_chat_bottom(&mut self, cx: &mut Context<Self>) {
+        self.ch.panel = None;
+        self.ch.scroll.scroll_to_bottom();
         cx.notify();
     }
 

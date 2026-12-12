@@ -194,6 +194,19 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - Approvals asked in a channel (`channel` in the approval: `approval request --channel`,
+    `worker create --channel` from a bot, or by default the channel whose post woke the
+    asking run, `dispatch::for_session`) show in its stream at `created`, under the bot that
+    asked (`organisms/chat_cards.rs`, `stream_cards`): a hire as "Ivy · copywriter" with
+    reports to · runs on · budget, Details and Hire Ivy; any other kind with its title, first
+    summary line, Preview (the approval page) and Approve. Once decided the buttons give way to
+    a task-state badge (Hired, Approved, Declined, Sent back, Not now). An approved hire adds
+    "Ivy joined the team" from Loomfox at `decided_at` (never above its ask), with Profile and
+    Say hi (fills the box with `@Ivy `). Details opens the proposal at the right in place of
+    the channel's side panel: why the asker suggests it, reports to / runs on / budget, the
+    first paragraph of its SOUL.md with Open soul.md, skills, connectors, then Not now (snooze
+    a day, not decline: declining trashes the pending bot) and Hire. Nothing is shown that the
+    approval and the pending bot's folder don't hold.
   - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
     --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
     whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps
@@ -978,7 +991,9 @@ The screenshot run also understands these variables:
   your notes' or a DM's box first, so `@` or `/` opens its picker. After the clicks,
   `LOOMFOX_SCREENSHOT_WAKING=piper,wren:thinking` shows those bots woken in the open channel or
   thread (starting up, or thinking for 12s) and `LOOMFOX_SCREENSHOT_PENDING=<text>` your post
-  sending there (`!<text>`: not sent); neither runs or posts anything. `skills:check` opens Skills and runs
+  sending there (`!<text>`: not sent); neither runs or posts anything. `LOOMFOX_SCREENSHOT_CHAT_BOTTOM=1`
+  closes the channel's side panel and scrolls its stream to the bottom before the clicks
+  (`=after`: after them). `skills:check` opens Skills and runs
   Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
   (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first

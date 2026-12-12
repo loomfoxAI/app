@@ -1,0 +1,574 @@
+//! Approvals filed to a channel, as cards in its stream (the Chat elements board's Hire
+//! proposal, Approval and New hire joined): under the bot that asked, at the time it asked, with
+//! the decision in place. A hire's Details opens beside the stream (the hire-proposal board).
+//! The approvals themselves live in [`loomfox_core::approval`]; nothing here decides one except
+//! through [`Shell::decide`].
+
+use gpui::{AnyElement, Context, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use loomfox_core::approval::{Approval, Kind, Status};
+
+use crate::data::{CompanyView, FoxView};
+use crate::shell::Shell;
+use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::molecules::foxes::fox_avatar;
+use crate::shell::molecules::task_state::glyph_badge;
+use crate::shell::pages::onboarding::{chalk_button, probed};
+use crate::shell::templates::companies::{Page, dollars};
+use crate::tokens::brand;
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+
+/// The widest a card in a post runs, as on the board.
+const CARD_WIDTH: f32 = 560.0;
+
+/// What an approval adds to a channel's stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum StreamCard {
+    /// The ask itself, under whoever asked, at the time they asked.
+    Ask(u32),
+    /// A hire from the channel was approved: the bot joined, at the time you approved.
+    Joined(u32),
+}
+
+/// The cards `approvals` filed to `channel` add to its stream, oldest first, each with its time
+/// (Unix seconds).
+pub(in crate::shell) fn stream_cards(approvals: &[Approval], channel: &str) -> Vec<(u64, StreamCard)> {
+    let mut cards: Vec<(u64, StreamCard)> = Vec::new();
+    for item in approvals.iter().filter(|item| item.channel.as_deref().map(|name| name.trim_start_matches('#')) == Some(channel)) {
+        let asked = loomfox_core::time::parse_rfc3339(&item.created).unwrap_or(0);
+        cards.push((asked, StreamCard::Ask(item.n)));
+        // Never above its own ask, even with a clock that disagrees.
+        if item.kind == Kind::Hire
+            && item.status == Status::Approved
+            && let Some(at) = item.decided_at.as_deref().and_then(loomfox_core::time::parse_rfc3339)
+        {
+            cards.push((at.max(asked), StreamCard::Joined(item.n)));
+        }
+    }
+    cards.sort_by_key(|(at, card)| (*at, matches!(card, StreamCard::Joined(_))));
+    cards
+}
+
+/// A decided (or put-aside) approval's outcome as a task-state shape and word; None while it
+/// waits on you, when its buttons say what to do.
+pub(in crate::shell) fn outcome(item: &Approval, now: u64) -> Option<(Glyph, &'static str)> {
+    match item.status {
+        _ if item.waiting(now) => None,
+        Status::Approved if item.kind == Kind::Hire => Some((Glyph::Done, "Hired")),
+        Status::Approved => Some((Glyph::Done, "Approved")),
+        Status::Declined => Some((Glyph::Idle, "Declined")),
+        Status::ChangesRequested => Some((Glyph::WaitingOn, "Sent back")),
+        Status::Snoozed => Some((Glyph::Paused, "Not now")),
+        Status::Pending => None,
+    }
+}
+
+/// The line under a proposed hire: "reports to Wren · Claude Code · $30/mo budget", with only
+/// what is known.
+pub(in crate::shell) fn hire_line(reports_to: Option<&str>, agent: Option<&str>, budget_usd: Option<f64>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(boss) = reports_to {
+        parts.push(format!("reports to {boss}"));
+    }
+    if let Some(agent) = agent.filter(|agent| !agent.is_empty()) {
+        parts.push(agent.to_string());
+    }
+    if let Some(usd) = budget_usd {
+        parts.push(format!("{}/mo budget", dollars(usd)));
+    }
+    parts.join(" · ")
+}
+
+/// The first paragraph of a soul.md that says something (headings left out).
+pub(in crate::shell) fn soul_gist(soul: &str) -> Option<String> {
+    soul.split("\n\n")
+        .map(|block| block.lines().filter(|line| !line.trim_start().starts_with('#')).collect::<Vec<_>>().join(" "))
+        .map(|block| block.trim().to_string())
+        .find(|block| !block.is_empty())
+}
+
+impl Shell {
+    /// Who a bot reports to, by name ("you" for you).
+    fn boss_name(&self, company: &CompanyView, id: &str) -> Option<String> {
+        if id.is_empty() {
+            return None;
+        }
+        if id == loomfox_core::fox::GOD {
+            return Some("you".into());
+        }
+        Some(company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string()))
+    }
+
+    /// The agent a bot runs on, by name: its own, else the default one.
+    fn runs_on(&self, fox: Option<&FoxView>) -> Option<String> {
+        match fox.map(|fox| fox.agent.as_str()).filter(|agent| !agent.is_empty()) {
+            Some(agent) => Some(self.agent_label(agent)),
+            None => self.agents.default_agent().map(|spec| spec.name),
+        }
+    }
+
+    /// The face and name over a card: the bot that asked (with AI), or what asked when no bot
+    /// did ("Run #4 (no bot)").
+    fn card_header(&self, company: &CompanyView, by: &str, at: u64, theme: &Theme) -> (AnyElement, AnyElement) {
+        let you = by == loomfox_core::fox::GOD;
+        let fox = company.profile(by);
+        let name = if you {
+            self.user_label()
+        } else {
+            fox.map(|fox| fox.name.clone())
+                .or_else(|| loomfox_core::approval::requester_words(by))
+                .unwrap_or_else(|| by.to_string())
+        };
+        let face = if you { self.user_avatar(28.0, theme) } else { fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 28.0) };
+        let line = div()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+            .when(fox.is_some(), |this| {
+                this.child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI"))
+            })
+            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(at)))
+            .into_any_element();
+        (face, line)
+    }
+
+    /// A card's frame: one row, at most 560px; orange-edged while it waits on you.
+    fn card_frame(&self, asks: bool, theme: &Theme) -> gpui::Div {
+        div()
+            .mt_2()
+            .max_w(px(CARD_WIDTH))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2p5()
+            .rounded_lg()
+            .border_1()
+            .when(asks, |this| this.border_color(brand::fox_orange().opacity(0.45)).bg(attention_wash()))
+            .when(!asks, |this| this.border_color(theme.border).bg(brand::panel_raised()))
+    }
+
+    /// An approval filed to the channel, as a post from the bot that asked. A hire shows the
+    /// bot proposed (reports to, agent, budget) with Details and Hire; anything else its title
+    /// and summary with Preview (its approval page) and Approve. Once decided, the outcome.
+    pub(in crate::shell) fn approval_post(&self, company: &CompanyView, item: &Approval, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let n = item.n;
+        let at = loomfox_core::time::parse_rfc3339(&item.created).unwrap_or(0);
+        let (face, header) = self.card_header(company, &item.requested_by, at, theme);
+        let done = outcome(item, now);
+        let asks = done.is_none();
+        let card = match (&item.kind, &item.hire) {
+            (Kind::Hire, Some(hire)) => {
+                let fox = company.profile(&hire.fox);
+                let boss = self.boss_name(company, &hire.reports_to);
+                let role = (!hire.role.is_empty()).then(|| hire.role.to_lowercase());
+                let title = match role {
+                    Some(role) => format!("{} · {role}", hire.name),
+                    None => hire.name.clone(),
+                };
+                let line = hire_line(boss.as_deref(), self.runs_on(fox).as_deref(), hire.budget_usd.or_else(|| fox.and_then(crate::shell::templates::companies::limit_usd)));
+                let details = probed(
+                    format!("ch-hire-details-{n}"),
+                    Button::new(("ch-hire-details", n as usize), "Details")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ch.proposal = Some(n);
+                            cx.notify();
+                        })),
+                );
+                let hire_button = asks.then(|| {
+                    probed(
+                        format!("ch-hire-{n}"),
+                        chalk_button(("ch-hire", n as usize), format!("Hire {}", hire.name), cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.decide(n, Status::Approved, None, cx);
+                        })),
+                    )
+                });
+                self.card_frame(asks, theme)
+                    .id(SharedString::from(format!("ch-hire-card-{n}")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ch.proposal = Some(n);
+                        cx.notify();
+                    }))
+                    .child(fox_avatar(&hire.name, fox.and_then(|fox| fox.portrait.as_ref()), 34.0))
+                    .child(two_lines(title, line, self.mono.clone(), theme))
+                    .children(done.map(|(glyph, word)| glyph_badge(glyph, word, format!("ch-approval-{n}"), theme, cx)))
+                    .child(details)
+                    .children(hire_button)
+                    .into_any_element()
+            },
+            _ => {
+                let line = item.summary.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(item.kind.as_str()).to_string();
+                let preview = probed(
+                    format!("ch-approval-preview-{n}"),
+                    Button::new(("ch-approval-preview", n as usize), "Preview")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
+                );
+                let approve = asks.then(|| {
+                    probed(
+                        format!("ch-approval-approve-{n}"),
+                        chalk_button(("ch-approval-approve", n as usize), "Approve", cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx))),
+                    )
+                });
+                self.card_frame(asks, theme)
+                    .child(two_lines(item.title.clone(), line, self.mono.clone(), theme))
+                    .children(done.map(|(glyph, word)| glyph_badge(glyph, word, format!("ch-approval-{n}"), theme, cx)))
+                    .child(preview)
+                    .children(approve)
+                    .into_any_element()
+            },
+        };
+        probed(
+            format!("ch-approval-{n}"),
+            div().flex().items_start().gap_3().px_2().py_1().child(face).child(div().flex_1().min_w_0().child(header).child(card)),
+        )
+    }
+
+    /// A hire from the channel, approved: Loomfox says the bot joined (role, skills, who it
+    /// reports to), with Profile (its page) and Say hi (@name in the box).
+    pub(in crate::shell) fn joined_post(&self, company: &CompanyView, item: &Approval, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hire = item.hire.as_ref()?;
+        let n = item.n;
+        let at = item.decided_at.as_deref().and_then(loomfox_core::time::parse_rfc3339).unwrap_or(0).max(loomfox_core::time::parse_rfc3339(&item.created).unwrap_or(0));
+        let fox = company.profile(&hire.fox);
+        let name = fox.map(|fox| fox.name.clone()).unwrap_or_else(|| hire.name.clone());
+        let skills = fox.map(|fox| fox.skills.len()).unwrap_or(hire.skills.len());
+        let mut parts: Vec<String> = Vec::new();
+        if !hire.role.is_empty() {
+            parts.push(hire.role.to_lowercase());
+        }
+        parts.push(crate::shell::templates::companies::plural(skills, "skill", "skills"));
+        parts.extend(self.boss_name(company, fox.map(|fox| fox.reports_to.as_str()).unwrap_or(&hire.reports_to)).map(|boss| format!("reports to {boss}")));
+        let id = hire.fox.clone();
+        let mention = format!("@{} ", name.split_whitespace().next().unwrap_or(&name));
+        let card = self
+            .card_frame(false, theme)
+            .child(fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 34.0))
+            .child(two_lines(format!("{name} joined the team"), parts.join(" · "), self.mono.clone(), theme))
+            .child(probed(
+                format!("ch-joined-profile-{n}"),
+                Button::new(("ch-joined-profile", n as usize), "Profile")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Worker(id.clone()), cx))),
+            ))
+            .child(probed(
+                format!("ch-joined-hi-{n}"),
+                Button::new(("ch-joined-hi", n as usize), "Say hi")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let composer = this.ch.composer.clone();
+                        composer.update(cx, |input, cx| input.prefill(&mention, cx));
+                        let handle = gpui::Focusable::focus_handle(composer.read(cx), cx);
+                        window.focus(&handle, cx);
+                        cx.notify();
+                    })),
+            ));
+        Some(probed(
+            format!("ch-joined-{n}"),
+            div()
+                .pl(px(40.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(div().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
+                        .child(format!("Loomfox · {}", clock(at))),
+                )
+                .child(card),
+        ))
+    }
+
+    /// Puts approval `n` aside until this time tomorrow (Not now); it comes back by itself.
+    pub(in crate::shell) fn snooze_approval(&mut self, n: u32, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let until = loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(loomfox_core::time::now_secs() + 86_400));
+        let result = loomfox_core::approval::get(&company, &n.to_string()).and_then(|item| loomfox_core::approval::snooze(&item, &until));
+        self.co.error = result.err();
+        self.ch.proposal = None;
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// A hire proposal's Details beside the stream (in place of the channel's side panel): who, why the bot that asked suggests it,
+    /// who it reports to, what it runs on and its budget, its soul.md, skills and connectors,
+    /// then Not now and Hire. Only what the proposal and the pending bot's folder hold.
+    pub(in crate::shell) fn proposal_panel(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let n = self.ch.proposal?;
+        let item = company.home.approvals.iter().find(|item| item.n == n)?;
+        let hire = item.hire.as_ref()?;
+        let fox = company.profile(&hire.fox);
+        let now = loomfox_core::time::now_secs();
+        let asks = outcome(item, now).is_none();
+        let asker = company
+            .profile(&item.requested_by)
+            .map(|fox| fox.name.clone())
+            .or_else(|| loomfox_core::approval::requester_words(&item.requested_by))
+            .unwrap_or_else(|| item.requested_by.clone());
+        let mono = self.mono.clone();
+        // A row of the key/value list: the key muted, the value beside it.
+        let key_row = |key: &'static str, value: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .child(div().flex_none().w(px(96.0)).text_color(theme.muted_foreground).child(key))
+                .child(div().flex_1().min_w_0().flex().items_center().gap_1p5().child(value))
+                .into_any_element()
+        };
+        let group = || div().flex().flex_col().gap_1p5().pt_3().border_t_1().border_color(theme.border);
+        // Role: reports to, runs on, budget.
+        let mut role: Vec<AnyElement> = Vec::new();
+        let boss_id = fox.map(|fox| fox.reports_to.clone()).filter(|id| !id.is_empty()).unwrap_or_else(|| hire.reports_to.clone());
+        if let Some(boss) = self.boss_name(company, &boss_id) {
+            let face = company.profile(&boss_id).map(|boss| fox_avatar(&boss.name, boss.portrait.as_ref(), 18.0));
+            role.push(key_row("Reports to", div().flex().items_center().gap_1p5().children(face).child(boss).into_any_element()));
+        }
+        if let Some(agent) = self.runs_on(fox) {
+            role.push(key_row("Runs on", div().child(agent).into_any_element()));
+        }
+        if let Some(usd) = hire.budget_usd.or_else(|| fox.and_then(crate::shell::templates::companies::limit_usd)) {
+            role.push(key_row("Budget", div().child(format!("{} a month", dollars(usd))).into_any_element()));
+        }
+        // soul.md: its gist, and Open soul.md (shown in its folder).
+        let soul_path: Option<std::path::PathBuf> = fox.map(|fox| fox.path.join("SOUL.md")).filter(|path| path.is_file());
+        let soul = soul_path.as_ref().and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| soul_gist(&text));
+        let skills: Vec<String> = if hire.skills.is_empty() {
+            fox.map(|fox| fox.skills.iter().map(|(name, _)| name.clone()).collect()).unwrap_or_default()
+        } else {
+            hire.skills.clone()
+        };
+        let connectors: Vec<String> = if hire.connectors.is_empty() { fox.map(|fox| fox.connectors.clone()).unwrap_or_default() } else { hire.connectors.clone() };
+        let chip = |text: String| {
+            div().px_2().py_0p5().rounded_md().border_1().border_color(theme.border).bg(brand::panel_raised()).text_xs().font_family(mono.clone()).child(text)
+        };
+        let name = hire.name.clone();
+        let subtitle = match hire.role.trim() {
+            "" => format!("Proposed by {asker}"),
+            role => format!("{role} · proposed by {asker}"),
+        };
+        let panel = div()
+            .id("ch-proposal")
+            .flex_none()
+            .h_full()
+            .w(px(440.0))
+            .flex()
+            .flex_col()
+            .gap_3p5()
+            .px(px(18.0))
+            .py_4()
+            .bg(brand::panel())
+            .border_l_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            // The bot, and close.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 52.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(name.clone()))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(subtitle)),
+                    )
+                    .child(probed(
+                        "ch-proposal-close",
+                        div()
+                            .id("ch-proposal-close")
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(theme.muted_foreground)
+                            .hover(|this| this.text_color(theme.foreground))
+                            .child("×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ch.proposal = None;
+                                cx.notify();
+                            })),
+                    )),
+            )
+            // Why.
+            .when(!hire.why.trim().is_empty(), |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_2p5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(brand::fox_orange().opacity(0.35))
+                        .bg(attention_wash())
+                        .text_sm()
+                        .line_height(px(20.0))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::apricot()).child(format!("Why {asker} suggests this")))
+                        .child(hire.why.trim().to_string()),
+                )
+            })
+            .when(!role.is_empty(), |this| this.child(group().children(role)))
+            .when_some(soul.zip(soul_path), |this, (soul, path)| {
+                this.child(
+                    group().child(div().text_sm().italic().line_height(px(20.0)).child(soul)).child(probed(
+                        "ch-proposal-soul",
+                        div()
+                            .id("ch-proposal-soul")
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(brand::apricot())
+                            .cursor_pointer()
+                            .hover(|this| this.underline())
+                            .child("Open soul.md")
+                            .on_click(move |_, _, _| crate::shell::organisms::projects::reveal(&path)),
+                    )),
+                )
+            })
+            .when(!skills.is_empty(), |this| this.child(group().child(div().flex().flex_wrap().gap_1p5().children(skills.into_iter().map(chip)))))
+            .when(!connectors.is_empty(), |this| this.child(group().child(div().flex().flex_wrap().gap_1p5().children(connectors.into_iter().map(chip)))))
+            // Not now, Hire.
+            .child(
+                div()
+                    .mt_auto()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(format!("{name} can be paused or fired any time.")))
+                    .when(asks, |this| {
+                        this.child(probed(
+                            "ch-proposal-later",
+                            Button::new("ch-proposal-later", "Not now")
+                                .variant(ButtonVariant::Outline)
+                                .size(ButtonSize::Sm)
+                                .rounded_full()
+                                .on_click(cx.listener(move |this, _, _, cx| this.snooze_approval(n, cx))),
+                        ))
+                        .child(probed(
+                            "ch-proposal-hire",
+                            chalk_button("ch-proposal-hire", format!("Hire {name}"), cx.listener(move |this, _, _, cx| {
+                                this.ch.proposal = None;
+                                this.decide(n, Status::Approved, None, cx);
+                            })),
+                        ))
+                    })
+                    .when_some(outcome(item, now), |this, (glyph, word)| this.child(glyph_badge(glyph, word, "ch-proposal", theme, cx))),
+            );
+        Some(panel.into_any_element())
+    }
+}
+
+/// A card's title over its mono line.
+fn two_lines(title: String, line: String, mono: SharedString, theme: &Theme) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+        .when(!line.is_empty(), |this| this.child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).truncate().child(line)))
+        .into_any_element()
+}
+
+/// The faint orange behind something that waits on you.
+fn attention_wash() -> Hsla {
+    brand::fox_orange().opacity(0.07)
+}
+
+/// "12:40" in your time zone.
+fn clock(secs: u64) -> String {
+    loomfox_core::time::local(secs).hm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(n: u32, channel: Option<&str>, kind: Kind, status: Status, created: &str, decided: Option<&str>) -> Approval {
+        Approval {
+            n,
+            stem: format!("{n}-ask"),
+            kind,
+            title: "Ask".into(),
+            summary: String::new(),
+            on_approval: String::new(),
+            risks: String::new(),
+            requested_by: "morgan".into(),
+            channel: channel.map(str::to_string),
+            project: None,
+            task: None,
+            files: Vec::new(),
+            decide_by: None,
+            status,
+            snoozed_until: None,
+            asked: None,
+            decision_note: None,
+            decided_at: decided.map(str::to_string),
+            created: created.into(),
+            hire: (kind == Kind::Hire).then(|| loomfox_core::approval::Hire { fox: "ivy".into(), name: "Ivy".into(), ..Default::default() }),
+            mail: None,
+            workflow: None,
+            browser: None,
+            body: String::new(),
+            file: std::path::PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn a_channel_shows_its_asks_and_a_hire_joining_once_approved() {
+        let approvals = [
+            asked(1, Some("#shop-launch"), Kind::Hire, Status::Approved, "2026-12-12T12:40:00Z", Some("2026-12-12T12:42:00Z")),
+            asked(2, Some("shop-launch"), Kind::Publish, Status::Pending, "2026-12-12T11:02:00Z", None),
+            asked(3, Some("general"), Kind::Decision, Status::Pending, "2026-12-12T10:00:00Z", None),
+            asked(4, None, Kind::Budget, Status::Pending, "2026-12-12T10:00:00Z", None),
+            asked(5, Some("shop-launch"), Kind::Hire, Status::Declined, "2026-12-12T09:00:00Z", Some("2026-12-12T09:05:00Z")),
+        ];
+        let cards: Vec<StreamCard> = stream_cards(&approvals, "shop-launch").into_iter().map(|(_, card)| card).collect();
+        assert_eq!(cards, [StreamCard::Ask(5), StreamCard::Ask(2), StreamCard::Ask(1), StreamCard::Joined(1)]);
+    }
+
+    #[test]
+    fn a_decided_ask_says_how_it_went() {
+        let now = loomfox_core::time::parse_rfc3339("2026-12-12T13:00:00Z").unwrap();
+        let hire = |status| asked(1, None, Kind::Hire, status, "2026-12-12T12:00:00Z", None);
+        assert_eq!(outcome(&hire(Status::Pending), now), None);
+        assert_eq!(outcome(&hire(Status::Approved), now), Some((Glyph::Done, "Hired")));
+        assert_eq!(outcome(&asked(2, None, Kind::Publish, Status::Approved, "", None), now), Some((Glyph::Done, "Approved")));
+        assert_eq!(outcome(&hire(Status::Declined), now), Some((Glyph::Idle, "Declined")));
+        let mut later = hire(Status::Snoozed);
+        later.snoozed_until = Some("2026-12-13T13:00:00Z".into());
+        assert_eq!(outcome(&later, now), Some((Glyph::Paused, "Not now")));
+        later.snoozed_until = Some("2026-12-12T12:30:00Z".into());
+        assert_eq!(outcome(&later, now), None, "a snooze that ran out asks again");
+    }
+
+    #[test]
+    fn a_hire_line_says_only_what_is_known() {
+        assert_eq!(hire_line(Some("Wren"), Some("Claude Code"), Some(30.0)), "reports to Wren · Claude Code · $30/mo budget");
+        assert_eq!(hire_line(None, Some(""), None), "");
+        assert_eq!(hire_line(Some("you"), None, Some(4.5)), "reports to you · $4.50/mo budget");
+    }
+
+    #[test]
+    fn a_soul_gist_is_its_first_paragraph_of_words() {
+        assert_eq!(soul_gist("# Ivy\n\nWarm, plain,\nshort sentences.\n\nMore.").as_deref(), Some("Warm, plain, short sentences."));
+        assert_eq!(soul_gist("# Only a heading\n"), None);
+    }
+}

@@ -588,14 +588,16 @@ pub fn mark_asked(approval: &Approval, fox: &str) -> Result<Approval, String> {
 
 /// The pending hire approval for `fox`, if one is open.
 /// Proposes `new` for hire: its folder made now as a pending fox (so the chart shows it waiting)
-/// and a hire approval filed for it, asked by `requested_by`. If the approval can't be filed,
-/// the pending fox goes to `trash` rather than wait with nothing to decide it.
+/// and a hire approval filed for it, asked by `requested_by` (in `channel`, where the app shows
+/// it among the posts). If the approval can't be filed, the pending fox goes to `trash` rather
+/// than wait with nothing to decide it.
 pub fn file_hire(
     company: &Path,
     new: &crate::fox::NewFox,
     why: &str,
     budget_usd: Option<u32>,
     requested_by: &str,
+    channel: Option<String>,
     trash: Option<&Path>,
 ) -> Result<(Approval, String), String> {
     let dir = crate::fox::create_fox(company, &crate::fox::NewFox { pending: true, ..new.clone() })?;
@@ -620,6 +622,7 @@ pub fn file_hire(
             summary: why.trim().to_string(),
             on_approval: format!("{} joins the company and can be given tasks.", new.name),
             requested_by: requested_by.to_string(),
+            channel,
             hire: Some(hire),
             ..NewApproval::default()
         },
