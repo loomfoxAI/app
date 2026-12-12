@@ -104,6 +104,26 @@ pub fn end_session(session_file: &Path, how: How) -> Option<Run> {
     end_run(&company, run, how)
 }
 
+/// You closed the session in `session_file` (its tab, or Dismiss in Needs you): one record that
+/// says so. A session still going gets its exit line as closed by you, which also ends its
+/// dispatch. One already over keeps its exit line and gets the `closed` mark once (the line
+/// older apps wrote, read the same way), and its dispatch, if still open, ends as closed.
+pub fn close_session(session_file: &Path) -> std::io::Result<()> {
+    if exit_line(session_file).is_none() {
+        end_session(session_file, How::Closed);
+        return Ok(());
+    }
+    if session_file.is_file() && !crate::usage::closed_by_you(session_file) {
+        let mut line = serde_json::json!({ "ts": crate::time::now(), "event": "closed" }).to_string();
+        line.push('\n');
+        std::fs::OpenOptions::new().append(true).open(session_file)?.write_all(line.as_bytes())?;
+    }
+    if let Some((company, run)) = dispatch::by_session_file(session_file) {
+        end_run(&company, run, How::Closed);
+    }
+    Ok(())
+}
+
 /// [`end_session`] for a run in hand (one whose program never started, say).
 pub fn end(company: &Path, run: Run, how: How) -> Option<Run> {
     exit(&run.session_file, how);
@@ -405,6 +425,31 @@ mod tests {
     /// A Loomfox root reached through a symlink: the host lists the real path, the run was
     /// recorded through the link (or the other way round). It is one file, and still live.
     #[cfg(unix)]
+    /// Closing a tab or dismissing a session leaves one record that you closed it: the exit
+    /// line while it ran, else the `closed` mark, once; its run ends as closed either way.
+    #[test]
+    fn closing_a_session_writes_one_record() {
+        let (_dir, company) = company();
+        let running = launched(&company, "ren", 0);
+        close_session(&running.session_file).unwrap();
+        close_session(&running.session_file).unwrap();
+        let text = std::fs::read_to_string(&running.session_file).unwrap();
+        assert_eq!(text.matches("\"exit\"").count(), 1, "{text}");
+        assert!(!text.contains("\"closed\"}"), "no second mark: {text}");
+        assert_eq!(exit_line(&running.session_file), Some((None, Some("closed".into()))));
+        assert!(crate::usage::closed_by_you(&running.session_file));
+        assert_eq!(crate::dispatch::get(&company, running.n).unwrap().ended_how.as_deref(), Some("closed"));
+        // Over already (it crashed): Dismiss keeps that exit and marks it closed, once.
+        let crashed = launched(&company, "reed", 0);
+        write_exit_line(&crashed.session_file, How::Exited(None)).unwrap();
+        close_session(&crashed.session_file).unwrap();
+        close_session(&crashed.session_file).unwrap();
+        let text = std::fs::read_to_string(&crashed.session_file).unwrap();
+        assert_eq!((text.matches("\"exit\"").count(), text.matches("\"event\":\"closed\"").count()), (1, 1), "{text}");
+        assert!(crate::usage::closed_by_you(&crashed.session_file));
+        assert_eq!(crate::dispatch::get(&company, crashed.n).unwrap().ended_how.as_deref(), Some("closed"));
+    }
+
     #[test]
     fn a_symlinked_root_is_one_root() {
         let (dir, company) = company();

@@ -847,11 +847,14 @@ impl TerminalView {
 
 impl TerminalView {
     /// The tab was closed: end its program (in the session host too). Its session file says
-    /// first that you closed it (the `closed` mark, and its run ended as closed by you), so the
-    /// hang-up that follows isn't read as a crash or a missing report, now or after a restart.
+    /// first that you closed it ([`loomfox_core::run_end::close_session`]: one record, its run
+    /// ended as closed by you), so the hang-up that follows isn't read as a crash or a missing
+    /// report, now or after a restart.
     pub fn close(&mut self) {
-        if let Some(session) = &self.session {
-            let _ = loomfox_agents::session::append(&session.path, SessionEvent::Closed);
+        if let Some(session) = &self.session
+            && let Err(error) = loomfox_core::run_end::close_session(&session.path)
+        {
+            eprintln!("loomfox: could not write {}: {error}", session.path.display());
         }
         self.end(loomfox_core::run_end::How::Closed);
     }

@@ -327,12 +327,15 @@ impl Session {
     /// it went with the host or its folder, "completed" after a clean exit or a finished turn, else
     /// "ended" (no exit line yet: never "blocked" on a question nobody is left to ask).
     pub fn outcome(&self) -> String {
+        // A program that had failed before you closed its tab keeps saying so.
+        if let Some(code) = self.exit_code.filter(|code| *code != 0) {
+            return format!("failed (exit {code})");
+        }
         if self.closed || (self.exited && self.exit_how.as_deref() == Some("closed")) {
             return "closed by you".to_string();
         }
         let status = self.status.as_deref();
         match self.exit_code {
-            Some(code) if code != 0 => return format!("failed (exit {code})"),
             _ if status == Some("failed") => return "failed".to_string(),
             _ => {},
         }

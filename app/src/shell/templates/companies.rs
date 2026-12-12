@@ -1198,7 +1198,7 @@ impl Shell {
             },
             NeedAction::MarkDone(run) => self.mark_run_done(&run, cx),
             NeedAction::Dismiss(run) => {
-                if let Err(error) = loomfox_agents::session::append(&run.file, loomfox_agents::session::SessionEvent::Closed) {
+                if let Err(error) = loomfox_core::run_end::close_session(&run.file) {
                     self.co.error = Some(format!("Couldn't dismiss it: {error}"));
                 }
                 self.reload(cx);

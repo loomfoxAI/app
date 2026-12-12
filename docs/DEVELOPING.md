@@ -393,6 +393,28 @@ UTC times:
 - The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
   the session's dispatch. Agents append `status` lines through hook mode.
 
+#### Reloads only read
+
+`data::load` (every reload, about every 5 s, and on file changes) writes nothing under the
+globe; a test snapshots every file and folder around two loads. What used to be finished on a
+reload happens where it is caused:
+- `data::migrate`, once when the app starts, over every globe: untouched old "discovery"
+  projects go to the Trash, a company from before Channels gets its goal's channel
+  (`channel::ensure_first`), tasks from before short ids get one (`task::backfill_ids`).
+  Running it again changes nothing.
+- The asked / stopped / interrupted / failed lines of the activity log are written by the
+  reconciliation pass (`data::note_states`, from `Shell::settle_runs`), once per change, so they
+  can land up to one settle period (15 s) after the session said it.
+- "Passed N% of budget" is written when new usage is recorded (`usage::Scanner::update` wrote a
+  month file), and on the first scan after start; `scan_usage` writes month files only when new
+  usage arrives.
+- Git reads run with `GIT_OPTIONAL_LOCKS=0`, so `git status` never refreshes a repository's
+  index file.
+
+Closing a tab or dismissing a session from Needs you writes one record
+(`run_end::close_session`): the exit line with `"how":"closed"` while its program ran, else the
+`closed` mark once. A program that had failed keeps its "Failed (exit N)".
+
 #### The end of a run (`run_end`)
 
 Three records say a session is over: the exit line, the session host's `exited`, and its

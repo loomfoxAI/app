@@ -53,6 +53,9 @@ pub struct CompanyView {
     pub workflows: Vec<loomfox_core::workflow::Workflow>,
     /// Who reviews each task before you, by (project id, task key), where one is named.
     pub reviewers: HashMap<(String, String), String>,
+    /// Each task's short id (if it has one) and title, by (project id, task key): what the
+    /// activity log names it by ([`note_states`]).
+    pub task_ids: HashMap<(String, String), (Option<String>, String)>,
     /// Each workflow's runs, newest first, by its id.
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
     /// What each workflow step's dispatch spent this month, by dispatch number.
@@ -626,12 +629,27 @@ pub fn trash_for_discovery() -> Option<PathBuf> {
     loomfox_core::project::trash_dir()
 }
 
-fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
-    if let Some(trash) = trash_for_discovery() {
-        let _ = loomfox_core::project::retire_discovery(&company.path, &trash);
+/// What an older Loomfox left for this one to finish, once, at start (never on a reload, which
+/// only reads): untouched old "discovery" projects go to the Trash, a company made before
+/// Channels gets its goal's channel, tasks from before short ids get one. Every globe under
+/// `root`. Running it again changes nothing.
+pub fn migrate(root: Option<&std::path::Path>) {
+    let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else { return };
+    let trash = trash_for_discovery();
+    for globe in loomfox.globes() {
+        for company in globe.companies() {
+            if let Some(trash) = &trash {
+                let _ = loomfox_core::project::retire_discovery(&company.path, trash);
+            }
+            let _ = loomfox_core::channel::ensure_first(&company.path);
+            for project in company.projects() {
+                task::backfill_ids(&project);
+            }
+        }
     }
-    // A company made before Channels recorded its goal's channel; make it now (once).
-    let _ = loomfox_core::channel::ensure_first(&company.path);
+}
+
+fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     let channels = loomfox_core::channel::list(&company.path);
     let arrivals = loomfox_core::unread::arrivals(&company);
     let all = company.foxes();
@@ -703,7 +721,6 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         {
             let names =
                 |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(id.to_string());
-            task::backfill_ids(&project);
             for item in task::list(&project, &foxes, &names) {
                 if item.status == TaskStatus::Discarded {
                     continue;
@@ -796,7 +813,6 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .filter_map(|(key, (id, _))| Some((key.clone(), *moves.get(id.as_deref()?)?)))
         .collect();
     let home = home(&company.path, &rows, &titles, &statuses, &moved, &dispatched);
-    note_task_states(&company.path, &home.runs, &ids);
     // Live by the one rule: not ended, and its program not known to be gone.
     let live: Vec<_> = dispatched
         .into_iter()
@@ -844,6 +860,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         rows,
         folder_rows,
         reviewers,
+        task_ids: ids,
         channels,
         arrivals,
         runs,
@@ -1147,17 +1164,28 @@ pub fn scan_usage(root: Option<PathBuf>) {
     static SCANNER: std::sync::Mutex<Option<usage::Scanner>> = std::sync::Mutex::new(None);
     let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else { return };
     let Ok(mut scanner) = SCANNER.lock() else { return };
+    // The first scan also catches a crossing recorded while the app was closed.
+    let first = scanner.is_none();
     let scanner = scanner.get_or_insert_with(usage::Scanner::default);
     for globe in loomfox.globes() {
         for company in globe.companies() {
-            scanner.update(&company.path);
-            note_budget_alerts(&company);
+            // A budget is crossed only when new usage arrives.
+            if !scanner.update(&company.path).is_empty() || first {
+                note_budget_alerts(&company);
+            }
         }
     }
 }
 
 /// Writes to the activity log when a task's agent asks, stops without reporting, is
 /// interrupted or fails: once per change (a later turn that ends the same way is written again).
+/// For each company, by its view: run by the reconciliation pass, not by a reload.
+pub fn note_states(companies: &[CompanyView]) {
+    for company in companies {
+        note_task_states(&company.path, &company.home.runs, &company.task_ids);
+    }
+}
+
 fn note_task_states(company: &std::path::Path, runs: &[RunView], ids: &HashMap<(String, String), (Option<String>, String)>) {
     use loomfox_core::activity::{self, Event, verb};
     for run in runs {
@@ -1477,6 +1505,97 @@ mod tests {
         assert_eq!(second.title, "Rewrite the onboarding copy");
         assert!(!rows[2].exists);
         assert_eq!(rows[2].label, "not started");
+    }
+
+    /// Every folder and file under `root`, with its bytes: what a read must leave as it was.
+    fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Option<Vec<u8>>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    out.push((path.clone(), None));
+                    stack.push(path);
+                } else {
+                    out.push((path.clone(), Some(std::fs::read(&path).unwrap())));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A globe an older Loomfox left: a company from before Channels (its goal's channel not
+    /// made), a task from before short ids, and a task whose agent was cut off mid-work.
+    fn old_globe() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let repo = company.join("projects/booking/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Kitsune Studio\"\nfirst_channel = \"launch\"\n").unwrap();
+        std::fs::write(repo.parent().unwrap().join("project.toml"), "name = \"Booking\"\nkind = \"code\"\n").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
+        loomfox_core::git::trust(&repo).unwrap();
+        let project = loomfox_core::Project::open(company.join("projects/booking"));
+        let made = loomfox_core::task::create(&project, &loomfox_core::task::NewTask { title: "Fix the booking calendar".into(), ..Default::default() }).unwrap();
+        let started = loomfox_core::task::start(&project, &made).unwrap();
+        let tasks = company.join("projects/booking/tasks");
+        std::fs::write(tasks.join("2-old.md"), "+++\ntitle = \"Old\"\nupdated = \"2026-01-01T00:00:00Z\"\n+++\n").unwrap();
+        let sessions = company.join("projects/booking/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let worktree = started.dir.to_string_lossy();
+        std::fs::write(
+            sessions.join("2026-12-11-090000-s1.jsonl"),
+            [
+                serde_json::json!({"ts":"2026-12-11T09:00:00Z","event":"start","session":"s1","agent":"claude","task":made.key,"worktree":worktree}).to_string(),
+                r#"{"ts":"2026-12-11T09:01:00Z","event":"status","status":"working"}"#.to_string(),
+                r#"{"ts":"2026-12-11T09:02:00Z","event":"exit","code":null,"how":"host_lost"}"#.to_string(),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        // Git's own bookkeeping from the setup above is done before anything is compared.
+        git(&repo, &["status", "--porcelain"]);
+        (dir, root)
+    }
+
+    /// A reload reads: however often the app loads a globe, nothing under it changes (no
+    /// channel made, no id given, no activity line, no git index refreshed). What an older
+    /// Loomfox left is finished once, at start ([`super::migrate`]), and then never again.
+    #[test]
+    fn a_reload_writes_nothing_to_the_globe() {
+        let (_dir, root) = old_globe();
+        let before = snapshot(&root);
+        let companies = super::load(Some(root.clone()));
+        let _ = super::statuses(&companies);
+        let _ = super::load(Some(root.clone()));
+        let after = snapshot(&root);
+        let changed: Vec<_> = after.iter().filter(|entry| !before.contains(entry)).map(|(path, _)| path.clone()).collect();
+        assert!(changed.is_empty() && before.len() == after.len(), "a reload wrote {changed:?}");
+        assert!(companies[0].channels.is_empty(), "the channel waits for the migration");
+
+        super::migrate(Some(&root));
+        let migrated = snapshot(&root);
+        assert_ne!(migrated, after, "the migration finishes what was left");
+        let companies = super::load(Some(root.clone()));
+        assert_eq!(companies[0].channels.iter().map(|channel| channel.name.as_str()).collect::<Vec<_>>(), ["launch"]);
+        let old = std::fs::read_to_string(root.join("globes/demo/companies/kitsune_studio/projects/booking/tasks/2-old.md")).unwrap();
+        assert!(old.contains("id = "), "{old}");
+        super::migrate(Some(&root));
+        assert_eq!(snapshot(&root), migrated, "a second migration changes nothing");
+
+        // The reconciliation pass logs the cut-off run, once.
+        super::note_states(&companies);
+        let log = std::fs::read_to_string(root.join("globes/demo/companies/kitsune_studio/activity.jsonl")).unwrap_or_default();
+        super::note_states(&companies);
+        assert_eq!(std::fs::read_to_string(root.join("globes/demo/companies/kitsune_studio/activity.jsonl")).unwrap_or_default(), log);
     }
 
     /// A `fox.toml` without a name shows the id.

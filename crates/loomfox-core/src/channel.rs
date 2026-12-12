@@ -437,7 +437,7 @@ pub fn task_ids(text: &str) -> Vec<String> {
 }
 
 /// Makes the channel New company recorded as `first_channel`, linked to the company's first
-/// goal, if it isn't there yet. Safe to call on every load.
+/// goal, if it isn't there yet: once, at start (`data::migrate` in the app). Safe to call again.
 pub fn ensure_first(company: &Path) -> Option<Channel> {
     let name = crate::company_new::first_channel(company)?;
     if let Some(channel) = get(company, &name) {
