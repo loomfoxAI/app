@@ -3814,7 +3814,7 @@ impl Shell {
                 .cursor_pointer()
                 .text_color(theme.muted_foreground)
                 .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
-                .child(icon(crate::tokens::icons::MIC).size(px(14.0)))
+                .child(icon(crate::tokens::icons::MIC).size(px(14.0)).text_color(theme.muted_foreground))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let input = if in_thread { this.ch.reply.clone() } else { this.ch.composer.clone() };
                     let handle = input.focus_handle(cx);
