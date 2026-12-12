@@ -399,7 +399,7 @@ impl Shell {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
         let last = dm.turns.len().saturating_sub(1);
-        let rows: Vec<AnyElement> = dm
+        let mut rows: Vec<AnyElement> = dm
             .turns
             .iter()
             .enumerate()
@@ -455,6 +455,12 @@ impl Shell {
                 )
             })
             .collect();
+        // Loomfox's budget warning, among the turns at the time the bot passed its alert.
+        if let Some(card) = self.budget_post(lead, theme, cx) {
+            let at = lead.budget_alert.unwrap_or(0);
+            let ix = dm.turns.iter().position(|turn| loomfox_core::time::parse_rfc3339(&turn.ts).is_some_and(|ts| ts > at)).unwrap_or(rows.len());
+            rows.insert(ix, card);
+        }
         let body: Vec<AnyElement> = if rows.is_empty() {
             let hint = if self.direct_is_lead() {
                 format!(

@@ -144,6 +144,18 @@ pub(in crate::shell) fn skills_title(changes: &[SkillChange]) -> String {
     parts.join(" · ")
 }
 
+/// Under a budget warning: "$48 of $60 · resets Jan 1" (budgets run by calendar month, so
+/// the month after `month`, "2026-12").
+pub(in crate::shell) fn budget_line(budget: loomfox_core::Budget, month: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let next = month.get(5..7).and_then(|m| m.parse::<usize>().ok()).map_or("next month", |m| MONTHS[m % 12]);
+    format!(
+        "{} of {} · resets {next} 1",
+        dollars(budget.used as f64 / 100.0),
+        dollars(budget.limit as f64 / 100.0)
+    )
+}
+
 /// A connectors list entry's name ("Notion"), else its id.
 fn connector_name(id: &str) -> String {
     loomfox_core::worker::entry(id).map(|entry| entry.name.clone()).unwrap_or_else(|| id.to_string())
@@ -589,6 +601,49 @@ impl Shell {
         div().flex().items_start().gap_3().px_2().py_1().child(face).child(div().flex_1().min_w_0().child(header).child(card)).into_any_element()
     }
 
+    /// Loomfox's warning in a bot's DM once it passed its budget's alert this month (the Chat
+    /// elements board's Budget warning): "Wren is at 80% of this month's budget", spent of the
+    /// limit and when it resets (the 1st), with Raise budget (the bot's Budget tab). None
+    /// without a budget or an alert this month.
+    pub(in crate::shell) fn budget_post(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (at, budget) = (fox.budget_alert?, fox.budget.filter(|budget| budget.limit > 0)?);
+        let id = fox.id.clone();
+        let mark = div()
+            .flex_none()
+            .size(px(16.0))
+            .rounded_full()
+            .bg(brand::failed())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(10.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(brand::ink())
+            .child("$");
+        let card = self
+            .card_frame(false, theme)
+            .child(mark)
+            .child(two_lines(
+                format!("{} is at {}% of this month’s budget", fox.name, budget.percent()),
+                budget_line(budget, &loomfox_core::usage::this_month()),
+                self.mono.clone(),
+                theme,
+            ))
+            .child(probed(
+                "dm-budget-raise",
+                Button::new("dm-budget-raise", "Raise budget")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.go(Page::Worker(id.clone()), cx);
+                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
+                        cx.notify();
+                    })),
+            ));
+        Some(probed("dm-budget", div().child(loomfox_line(at, theme)).child(card)))
+    }
+
     /// A bot's Skills tab, or Companies › Skills for the company library.
     fn open_skills_of(&mut self, to: &str, cx: &mut Context<Self>) {
         if to == COMPANY_LIBRARY {
@@ -925,6 +980,13 @@ mod tests {
         assert_eq!(skills_title(&cards["a"]), "Skills added · 2 bots · 4 skills");
         assert_eq!(skills_title(&cards["f"]), "Skills changed · 1 bot · 2 skills");
         assert_eq!(skills_title(&[change("iris", &[], &["qa"])]), "Skills removed · 1 bot · 1 skill");
+    }
+
+    #[test]
+    fn a_budget_warning_says_spent_of_the_limit_and_the_next_first() {
+        let budget = loomfox_core::Budget { limit: 6000, used: 4800, soft_pct: 80, ..loomfox_core::Budget::default() };
+        assert_eq!(budget_line(budget, "2026-12"), "$48 of $60 · resets Jan 1");
+        assert_eq!(budget_line(budget, "2026-03"), "$48 of $60 · resets Apr 1");
     }
 
     #[test]
