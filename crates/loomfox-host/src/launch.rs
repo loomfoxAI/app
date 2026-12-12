@@ -151,6 +151,10 @@ pub fn plan(agent: Option<&AgentSpec>, cwd: PathBuf, mut env: HashMap<String, St
     }
     if let Some(path) = session {
         env.insert("LOOMFOX_SESSION".into(), path.to_string_lossy().to_string());
+        // Hooked here already: the tab's wrapper (met through the login shell) adds none again.
+        if agent.is_some_and(|agent| agent.hooks != Hooks::None) {
+            env.insert(crate::shims::HOOKED.into(), path.to_string_lossy().to_string());
+        }
     }
     let launch = agent.map(|agent| agent.id.clone()).unwrap_or_else(|| "shell".into());
     Plan { spec: SpawnSpec { program, args, cwd, env, title: None }, name, cmd, launch }

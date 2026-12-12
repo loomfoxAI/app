@@ -1983,7 +1983,8 @@ fn an_agent_that_exits_without_done_ends_its_run_and_its_mail_goes_back() {
     assert_eq!(loomfox_core::run_end::exit_line(&file), Some((Some(0), Some("exited".into()))));
     let company = env.company();
     use loomfox_core::mail::{Mailbox, waiting};
-    assert!(waiting(&company, &Mailbox::Dispatch(n as u32)).is_empty(), "nothing waits for a run that is over");
+    // The run is marked ended a moment before its mail is handed back (`run_end::end_run`).
+    wait_until("its mail to go back", || waiting(&company, &Mailbox::Dispatch(n as u32)).is_empty());
     assert_eq!(waiting(&company, &Mailbox::Worker("ren".into())).len(), 1, "handed back to Ren");
     let listed = env.json(&["dispatch", "list"]);
     assert_eq!(listed["dispatches"][0]["running"], false);
@@ -2070,6 +2071,114 @@ fn when_the_host_is_killed_the_app_reconnects_and_its_runs_end() {
     }
     assert_eq!(env.json(&["dispatch", "list", "--live"])["dispatches"].as_array().unwrap().len(), 0);
     host.close();
+}
+
+/// A Claude Code typed by hand into a plain shell tab reports like one Loomfox started: the tab's
+/// `claude` wrapper (first on PATH, even after a login zsh's own files put another folder first)
+/// runs the real one with Loomfox's hooks, the trust prompt's Needs you gives way to the first
+/// key, and the session goes Working, then Done at the end of its turn.
+#[cfg(unix)]
+#[test]
+fn a_claude_typed_into_a_shell_tab_reports_through_its_wrapper() {
+    use loomfox_core::task_state::{self, Liveness, SessionFacts, TaskState};
+    let env = Env::new();
+    env.booking();
+    let stubs = env.stubs.to_string_lossy().into_owned();
+    // A stand-in for Claude Code: its trust prompt, then each hook it was given, as Claude Code
+    // runs them (the command from --settings), until told to end its turn.
+    env.stub(
+        "claude",
+        &format!(
+            r#"printf '%s\n' "$@" > '{stubs}/claude-args'
+env | grep '^LOOMFOX_HOOKED=' > '{stubs}/claude-env'
+settings=$2
+hook() {{ cmd=$(printf '%s' "$settings" | sed -n "s/.*\"command\":\"\([^\"]*--claude $1\)\".*/\1/p"); sh -c "$cmd" </dev/null; }}
+printf 'Quick safety check\r\n > Yes, I trust this folder\r\n   No, exit\r\n'
+read answer
+hook SessionStart; hook UserPromptSubmit; hook PreToolUse; hook PostToolUse
+while [ ! -f '{stubs}/finish' ]; do sleep 0.1; done
+hook Stop
+echo stub-claude-done
+sleep 60"#
+        ),
+    );
+    // A user's own zsh files that put their folder (where the real claude is) first on PATH.
+    std::fs::write(env.home.join(".zshrc"), format!("export PATH='{stubs}':\"$PATH\"\n")).unwrap();
+    let state_dir = env.home.join("state");
+    let mut host = Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
+        .arg("session-host")
+        .env("HOME", &env.home)
+        .env("LOOMFOX_ROOT", &env.root)
+        .env("LOOMFOX_HOST_DIR", &env.host)
+        .env("LOOMFOX_STATE_DIR", &state_dir)
+        .env_remove("ZDOTDIR")
+        .env_remove("LOOMFOX_SESSION")
+        .env_remove("LOOMFOX_HOOKED")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::spawn(move || host.wait());
+    wait_until("the host", || env.host.join("host.sock").exists());
+    let client = loomfox_host::client::Host::connect(&env.host).unwrap();
+    // A plain zsh tab of yours, as the app opens one.
+    let folder = env.company().join("projects/booking");
+    let file = folder.join("sessions/2026-12-13-090000-ab12.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut tab_env = std::collections::HashMap::new();
+    tab_env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+    tab_env.insert("HOME".to_string(), env.home.to_string_lossy().into_owned());
+    let mut plan = loomfox_host::launch::plan(None, folder.clone(), tab_env, Some(&file));
+    plan.spec.program = "/bin/zsh".into();
+    plan.spec.args = vec!["-l".into()];
+    let context = loomfox_host::launch::Context {
+        session_id: "2026-12-13-090000-ab12".into(),
+        session_path: Some(file.clone()),
+        project: Some("booking".into()),
+        ..Default::default()
+    };
+    loomfox_host::launch::record_start(&plan, &context).unwrap();
+    let size = loomfox_term::GridSize { cols: 100, rows: 30, cell_width: 8, cell_height: 16 };
+    let (_terminal, info) = client.spawn(&plan.spec, size, loomfox_host::launch::meta(&plan, &context)).unwrap();
+    let read = || loomfox_core::usage::read_session(&file, "booking").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    client.type_into(info.id, b"command -v claude > \"$LOOMFOX_SHIMS/../found\"; claude\r").unwrap();
+    wait_until("the trust prompt", || read().status.as_deref() == Some("needs_you"));
+    let found = std::fs::read_to_string(state_dir.join("found")).unwrap();
+    assert_eq!(found.trim(), state_dir.join("shims/claude").to_string_lossy(), "the wrapper comes first, after the user's .zshrc");
+    let now = || loomfox_core::time::now_secs();
+    let state_of = |session: &loomfox_core::usage::Session| {
+        task_state::for_session(&SessionFacts { session, liveness: Liveness::Alive, open_jobs: Vec::new() }, false, 0, now())
+    };
+    assert!(matches!(state_of(&read()), TaskState::NeedsYou { .. }));
+    // The first key answers it.
+    client.type_into(info.id, b"\r").unwrap();
+    wait_until("the turn to start", || read().status.as_deref() == Some("working"));
+    assert_eq!(state_of(&read()), TaskState::Working { detail: None });
+    let args = std::fs::read_to_string(env.stubs.join("claude-args")).unwrap();
+    let mut lines = args.lines();
+    assert_eq!(lines.next(), Some("--settings"));
+    let settings: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    for event in ["SessionStart", "UserPromptSubmit", "Stop", "Notification"] {
+        let command = settings["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.contains(&format!("hook --session '{}' --claude {event}", file.display())), "{command}");
+    }
+    assert!(std::fs::read_to_string(env.stubs.join("claude-env")).unwrap().contains(&*file.to_string_lossy()));
+    let records = loomfox_agents::session::read(&file).unwrap();
+    let details: Vec<String> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            loomfox_agents::session::SessionEvent::Status { detail, .. } => detail.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(details[..2], ["Claude Code asks you to trust this folder once".to_string(), "trust answered".to_string()], "{details:?}");
+    // Its turn ends: done, and it waits for you.
+    std::fs::write(env.stubs.join("finish"), "").unwrap();
+    wait_until("the turn to end", || read().status.as_deref() == Some("ready"));
+    assert_eq!(state_of(&read()), TaskState::Done);
+    client.kill_session(info.id).unwrap();
 }
 
 /// A session's program killed under it (no tab, nobody watching): its run ends by itself, as

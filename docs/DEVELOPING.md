@@ -407,8 +407,27 @@ UTC times:
   with no tab there is no row.
 - A task is formed from any number of sessions, by any bots and you. Each session has its own
   state (`task_state::for_session`, `data::SessionView`): Working, Monitoring, Needs you, Idle,
-  No update, After restart, Interrupted, Stopped without reporting, Failed, Paused, and Done once
-  its agent ran `loomfox done` or its program exited cleanly. A task's own status is Companies
+  No update, After restart, Interrupted, Stopped without reporting, Failed, Paused and Done. A
+  worker run (`task_state::worker_run`: a bot's session on a task) and a plain session (yours, or
+  a bot's with no task) differ only in how a turn ends:
+
+  | Signal | Plain session | Worker run |
+  |---|---|---|
+  | `SessionStart` (idle) | Idle | Idle |
+  | prompt, tool (working) | Working | Working |
+  | Notification, permission, a question (needs_you) | Needs you | Needs you |
+  | `Stop` (ready), program alive | Done | Idle (waits for its next message) |
+  | `Stop` with background jobs open | Monitoring | Monitoring |
+  | `StopFailure` (failed) | Failed | Failed |
+  | `loomfox done` | n/a | Done |
+  | program exits 0, or after its turn | Done | Stopped without reporting |
+  | program exits non-zero | Failed: exit N | Failed: exit N |
+  | host lost mid-turn | Interrupted | Interrupted |
+  | alive, mid-turn, nothing for 30 min | No update | No update |
+
+  "Stopped without reporting" is only ever a worker run whose program ended without
+  `loomfox done`. A task's badge leaves out a session that is Idle or Done at its prompt (it
+  shows the task's own status). A task's own status is Companies
   mode's; a session's state never carries it. While the task is To do or Doing, its badge (Home,
   board, bot page, org) rolls up all its linked sessions, those that haven't ended: the one that
   most needs saying speaks (`task_state::urgency`: Needs you, then what runs, then the rest; the
@@ -479,6 +498,24 @@ take their shape from the session's task state where Home lists it.
 The tab's shell gets `LOOMFOX_SESSION` (the file), `LOOMFOX_COMPANY`, `LOOMFOX_PROJECT` and
 `LOOMFOX_FOX`.
 
+**Agent wrappers.** Every tab the host spawns with a session file has Loomfox's `claude` and
+`codex` wrappers first on its PATH (`loomfox_host::shims`, written to `shims/` in the state
+folder, `LOOMFOX_STATE_DIR` in tests). Each is `exec <loomfox> shim claude "$@"`: `shim` finds the
+real program further down PATH (`which-real`, never a wrapper) and runs it with the same hooks
+Loomfox adds itself (`hook-settings`: Claude Code's `--settings`, merged with any JSON
+`--settings` given; Codex's `-c notify=…`), pointed at `LOOMFOX_SESSION`. So an agent typed by
+hand into a plain shell tab reports like one Loomfox started, and that shell's session shows the
+agent's state. With no session, or when Loomfox already hooked it (`LOOMFOX_HOOKED` names the
+session file: Loomfox's own launches through the login shell meet the wrapper too), the real
+program runs unchanged. A zsh tab gets a `ZDOTDIR` whose files source the user's own (from
+`LOOMFOX_USER_ZDOTDIR`, else `$HOME`) and then put the wrappers first again, since a user's
+`.zshrc` usually puts its own folders first; after `.zlogin` the user's `ZDOTDIR` is back. Run by
+an absolute path or an alias, an agent skips the wrapper and reports nothing.
+
+The trust prompt (Claude Code's or Codex's, seen on the screen before any hook can speak) is
+Needs you until the first hook line or the first key typed in that tab (the host writes `idle`,
+"trust answered").
+
 **Hook mode.** The app binary doubles as the hook command:
 
 ```
@@ -498,6 +535,7 @@ loomfox hook --session <file> --status needs_you [--detail <text>]
   | `Notification`, `PermissionRequest` | needs_you (Claude's `message` becomes the detail) |
   | `Stop` | ready |
   | `StopFailure` | failed |
+  | `SessionEnd` | idle (back at a tab's shell, or the conversation cleared) |
 
   `PostToolUse` is not in the original mapping. It moves a tab off "needs you" once you answer a
   permission prompt and the tool runs. The `PermissionRequest` hook prints nothing, so Claude

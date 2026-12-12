@@ -83,6 +83,19 @@ fn main() -> ExitCode {
                 },
             };
         },
+        Some("shim" | "which-real" | "hook-settings") => {
+            return match loomfox_host::shims::run(&args) {
+                Some(Ok(print)) => {
+                    println!("{print}");
+                    ExitCode::SUCCESS
+                },
+                Some(Err(error)) => {
+                    eprintln!("loomfox: {error}");
+                    ExitCode::from(127)
+                },
+                None => ExitCode::FAILURE,
+            };
+        },
         Some("session-host") => {
             let Some(dir) = loomfox_host::dir() else {
                 eprintln!("loomfox session-host: no HOME");
