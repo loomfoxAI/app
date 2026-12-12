@@ -92,6 +92,8 @@ loomfox approval show 4                                # status: pending, approv
 - A connector you need (an app's MCP server): `loomfox connector list` shows the ids, then
   `loomfox connector request notion --access read --why "…"` (`ask`: you ask before changing
   anything there; `write`). The user's Connect gives it to you; your next session has it.
+  In a session the user runs as themselves (no bot), connectors go to a bot, so name it:
+  `--for WORKER`. The ask still waits for the user.
 - These land in the channel whose post woke your run, if one did, as a card the user can act
   on there; `--channel NAME` picks another.
 - Never run `approval approve`, `decline`, `request-changes` or `snooze`: only the user decides
@@ -100,8 +102,11 @@ loomfox approval show 4                                # status: pending, approv
 
 ## Browsing the web
 
-A bot can use the Loomfox browser (the app must be open). Every step follows your bot's
-browser rules, which the user sets in Settings › the bot › Browser.
+Any Loomfox agent session can use the Loomfox browser (the app must be open). A bot's session
+browses as its bot, under the rules the user sets in Settings › the bot › Browser. A session the
+user runs as themselves (no bot) browses as the user: the Browser tab opens in their own row,
+with the same default rules and approvals, which the user sets in Settings › You › Browser. A session
+can't browse as another bot.
 
 ```sh
 loomfox browser rules                                  # what you may do, and where

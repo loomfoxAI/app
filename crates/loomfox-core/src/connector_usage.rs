@@ -45,6 +45,16 @@ pub enum Source {
 }
 
 impl Source {
+    /// Every connector Loomfox can read usage from.
+    pub const ALL: [Source; 1] = [Source::Higgsfield];
+
+    /// The service's name, as copy shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Higgsfield => "Higgsfield",
+        }
+    }
+
     fn named(name: &str) -> Option<Source> {
         match name.trim().to_ascii_lowercase().as_str() {
             "higgsfield" => Some(Source::Higgsfield),
@@ -252,6 +262,9 @@ mod tests {
         let none = Connector { id: "youtube".into(), name: "YouTube".into(), ..Connector::default() };
         assert_eq!(source_of(&declared), Some(Source::Higgsfield));
         assert_eq!(source_of(&implied), Some(Source::Higgsfield));
+        for source in Source::ALL {
+            assert_eq!(Source::named(source.label()), Some(source));
+        }
         assert_eq!(source_of(&none), None);
 
         let company = tempfile::tempdir().unwrap();

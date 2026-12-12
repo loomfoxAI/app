@@ -113,20 +113,6 @@ impl Shell {
     }
 }
 
-pub(in crate::shell) fn placeholder_mode(name: &str, theme: &Theme) -> Div {
-    let line = "Publish and buy company snapshots. Coming after Companies mode.";
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(format!("{name} mode")))
-        .child(div().text_color(theme.muted_foreground).child(line))
-}
-
 // Company rail and worktree sidebar.
 impl Shell {
     pub(in crate::shell) fn rail(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {

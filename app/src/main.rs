@@ -99,7 +99,10 @@ fn main() {
         let window = open_main_window(cx);
         if !screenshot_run() {
             cx.activate(true);
-            // `loomfox browser …` steps from bots' sessions.
+        }
+        // `loomfox browser …` steps from agent sessions (bots' and yours); a screenshot run
+        // takes them only when asked, so it never answers for an open Loomfox.
+        if !screenshot_run() || std::env::var_os("LOOMFOX_SCREENSHOT_BROWSER").is_some() {
             shell::organisms::browser_bridge::start(window, cx);
         }
         // Dev: `LOOMFOX_OPEN_URL=https://example.com` opens a Browser tab on start; with

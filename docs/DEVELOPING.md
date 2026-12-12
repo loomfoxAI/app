@@ -113,6 +113,18 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `send`, `pay`, `download`) to the action whose rule they follow. `log_step` appends each step
   (`ts`, `step`, `action`, `url`, `detail`, `task`, `outcome` done/asked/refused/failed,
   `approval`, `note`) to `foxes/{id}/browser.jsonl`, and `steps(company, fox, task)` reads them.
+- You browse as well as bots: an agent session of your own (no `LOOMFOX_FOX`, no bot in its
+  session file) drives the browser as `GOD` (`fox::GOD`), the id every `browser::` function
+  takes for you. Your rules are the same `[browser]` table, in the company's
+  `you/browser.toml` (absent: the bots' defaults), your steps go to `you/browser.jsonl`, and
+  your browser approvals are filed with `requested_by` and `[browser] fox` = `GOD` (shown as
+  "You"); "Always on this site" writes your `always`. Settings › You › **Browser** edits your
+  rules with the bots' Browser section (`ws_browser`, pointed at `GOD` by `load_you_settings`). `you/` is made on first use and refused
+  if it is a link. A bot's session can't browse as you and yours can't name a bot; outside a
+  Loomfox session `--worker` (or `LOOMFOX_FOX`) still names the bot. In the app the driver is
+  `Driver { fox: None, .. }`, and its Browser tab opens in the You row of the folder the
+  session runs in (`dir` in the request), else your first You row. A task of yours (no bot)
+  shows its Browser tab on the task page as yours, under your rules.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
     A company or globe skill named in the fox's `fox.toml` `skills_off = [...]` is left out; the
@@ -210,7 +222,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     a day, not decline: declining trashes the pending bot) and Hire. Nothing is shown that the
     approval and the pending bot's folder don't hold.
   - A connector ask (`loomfox connector request ID --access read|ask|write --why …` from a
-    bot; `Kind::Connector` with `[connector] id/fox/access`; only ids in the bundled connectors
+    bot, or from your own session or shell as `GOD` with `--for BOT`: connectors go to bots, and
+    it still waits for your decision; `Kind::Connector` with `[connector] id/fox/access`; only ids in the bundled connectors
     list) shows as "Connect Notion · for Wren · asks before changing" with Not now (snooze) and
     Connect. Connect is `approval::decide` Approved, which adds the connector to the company
     from the list (or shares the globe's), gives it to the bot and sets its access level, the
@@ -348,10 +361,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   The email is never written to disk. `send(base, email)` posts
   `{"email", "modes": ["market"], "source": "app-storefront", "website": ""}` to
   `{base}/api/waitlist` (the `loomfoxAI/waitlist` service) with `curl`, the body on its stdin.
-  `base_url()` is `LOOMFOX_WAITLIST_URL`, used only when it is `https://` (or `http://` to
-  `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
-  nothing); there is no built-in address. The email box takes
-  Return as Join.
+  `base_url()` is `DEFAULT_URL` (the deployed service the landing site's form posts to) unless
+  `LOOMFOX_WAITLIST_URL` is set: then that address, used only when it is `https://` (or `http://`
+  to `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
+  nothing), and set but empty means nothing is sent. The email box takes Return as Join.
 
 ### Session records (loomfox-agents)
 
@@ -1099,6 +1112,8 @@ The screenshot run also understands these variables:
   page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
   and `org-answer-<n>` opens the answer box on its nth live task.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
+- `LOOMFOX_SCREENSHOT_BROWSER=1` listens for `loomfox browser` steps as the app does (point
+  `LOOMFOX_HOST_DIR` at a scratch folder), so a stub agent's steps open its Browser tab.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
 - `LOOMFOX_SCREENSHOT_CLICKS=<steps>` clicks with real mouse events, run through the window's
@@ -1258,12 +1273,13 @@ address and title).
     `loomfox_core::finance` still reads them. Globe connectors are
     added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of
     its own for them. Hire a bot still offers only the company's own connectors.
-  - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
-    Upgrade to Pro: Market isn't open, so there are no packages, orders, releases, payments or
-    accounts, and the cards behind the paywall are empty. Publish and New package are disabled.
-    Join sends the email only when you press it, and only when `LOOMFOX_WAITLIST_URL` is set
-    (no release build sets it yet). Without it, the join is kept on this Mac (`sent = false`) and
-    nobody is told. A failed send shows the service's error and isn't remembered. The waitlist is
+  - Storefront is only the Market waitlist (design board 25, without its Pro tier: selling has
+    no paid tier). Market mode shows the same page, for the open company or else the active
+    globe. Market isn't open, so there are no packages, orders, releases, payments or accounts,
+    and the cards behind the waitlist card are empty. Publish and New package are disabled.
+    Join sends the email only when you press it, to the waitlist service (`LOOMFOX_WAITLIST_URL`
+    overrides its address; set but empty keeps the join on this Mac, `sent = false`, and nobody
+    is told). A failed send shows the service's error and isn't remembered. The waitlist is
     per globe, not per company, and there is no way to leave it from the app (delete
     `waitlist.toml`).
   - Spend per project comes from each usage line's `project`; lines written before lines named

@@ -18,13 +18,17 @@
 //! [`gate`] applies the rules to one step a worker wants to take: it goes ahead, waits for a
 //! browser approval (`approval::Kind::Browser`), or is refused. Every step is written to the
 //! worker's `foxes/{id}/browser.jsonl` ([`log_step`]), which the task's Steps panel reads.
+//!
+//! You browse too: an agent session that runs as you (no bot) drives the browser as [`GOD`],
+//! with the same rules, approvals and log, kept in the company's `you/` folder instead of a
+//! bot's: `you/browser.toml` (the same `[browser]` table) and `you/browser.jsonl`.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{self, Approval, BrowserStep, Kind, NewApproval, Status};
-use crate::fox::{fox_dir, set_table_value, with_table_value};
+use crate::fox::{GOD, fox_dir, set_table_value, with_table_value};
 use crate::time;
 
 /// How an action or a site is treated.
@@ -424,7 +428,7 @@ pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
     };
     let mut why = Vec::new();
     if site_asks {
-        why.push(format!("{host} isn't on this bot's allowed sites."));
+        why.push(format!("{host} isn't on {} allowed sites.", if request.fox == GOD { "your" } else { "this bot's" }));
     }
     if action_asks {
         why.push(format!("\"{label}\" is set to Ask me."));
@@ -436,7 +440,7 @@ pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
             kind: Kind::Browser,
             title,
             summary: if detail.is_empty() { why.join(" ") } else { format!("{detail}. {}", why.join(" ")) },
-            on_approval: "The bot takes this one step.".into(),
+            on_approval: if request.fox == GOD { "Your session takes this one step." } else { "The bot takes this one step." }.into(),
             requested_by: request.fox.clone(),
             project: request.project.clone(),
             task: request.task.clone(),
@@ -489,13 +493,30 @@ pub struct Step {
     pub note: String,
 }
 
-fn steps_file(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
-    Ok(fox_dir(company, id)?.join("browser.jsonl"))
+/// The folder a driver's browser files are in: a bot's own, or `you/` for [`GOD`] (refused when
+/// it is a link or not a folder; with `make`, made when it isn't there yet, so reading never
+/// makes it).
+fn driver_dir(company: &Path, id: &str, make: bool) -> Result<std::path::PathBuf, String> {
+    if id != GOD {
+        return fox_dir(company, id);
+    }
+    let dir = company.join("you");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_dir() => {},
+        Ok(_) => return Err(format!("{} isn't a plain folder.", dir.display())),
+        Err(_) if make => std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?,
+        Err(_) => {},
+    }
+    Ok(dir)
+}
+
+fn steps_file(company: &Path, id: &str, make: bool) -> Result<std::path::PathBuf, String> {
+    Ok(driver_dir(company, id, make)?.join("browser.jsonl"))
 }
 
 /// Adds `step` to worker `id`'s browser log.
 pub fn log_step(company: &Path, id: &str, step: &Step) -> Result<(), String> {
-    let path = steps_file(company, id)?;
+    let path = steps_file(company, id, true)?;
     let mut line = serde_json::to_vec(step).map_err(|error| error.to_string())?;
     line.push(b'\n');
     crate::fs::append_line(&path, &line).map_err(|error| format!("{}: {error}", path.display()))
@@ -503,7 +524,7 @@ pub fn log_step(company: &Path, id: &str, step: &Step) -> Result<(), String> {
 
 /// Worker `id`'s browser steps, oldest first; with `task`, only that task's.
 pub fn steps(company: &Path, id: &str, task: Option<&str>) -> Vec<Step> {
-    let Some(text) = steps_file(company, id).ok().and_then(|path| crate::read_regular(&path)) else { return Vec::new() };
+    let Some(text) = steps_file(company, id, false).ok().and_then(|path| crate::read_regular(&path)) else { return Vec::new() };
     text.lines()
         .filter_map(|line| serde_json::from_str::<Step>(line).ok())
         .filter(|step| task.is_none_or(|task| step.task.as_deref() == Some(task)))
@@ -536,19 +557,30 @@ pub fn last_steps(company: &Path) -> std::collections::HashMap<String, u64> {
         .collect()
 }
 
+/// Every bot's id, and [`GOD`] when you have browsed.
 fn worker_ids(company: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(company.join("foxes")) else { return Vec::new() };
-    entries.flatten().filter_map(|entry| entry.file_name().to_str().map(String::from)).collect()
+    let mut ids: Vec<String> = std::fs::read_dir(company.join("foxes"))
+        .map(|entries| entries.flatten().filter_map(|entry| entry.file_name().to_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if company.join("you/browser.jsonl").is_file() {
+        ids.push(GOD.to_string());
+    }
+    ids
 }
 
+/// The file a driver's `[browser]` rules are in: a bot's `fox.toml`, or `you/browser.toml`.
 fn fox_toml(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
-    Ok(fox_dir(company, id)?.join("fox.toml"))
+    rules_file(company, id, true)
+}
+
+fn rules_file(company: &Path, id: &str, make: bool) -> Result<std::path::PathBuf, String> {
+    Ok(driver_dir(company, id, make)?.join(if id == GOD { "browser.toml" } else { "fox.toml" }))
 }
 
 /// Reads worker `id`'s browser rules. Unknown or missing values take their defaults, and a stored
 /// "on its own" for paying or for unlisted sites is read as "ask".
 pub fn browser(company: &Path, id: &str) -> Result<Browser, String> {
-    let path = fox_toml(company, id)?;
+    let path = rules_file(company, id, false)?;
     let fox: toml::Table = crate::read_regular(&path).and_then(|text| text.parse().ok()).unwrap_or_default();
     let mut out = Browser::default();
     let Some(table) = fox.get("browser").and_then(|v| v.as_table()) else { return Ok(out) };
@@ -751,17 +783,18 @@ pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
         let note = item.decision_note.as_deref().map(|note| format!(": {note}")).unwrap_or_default();
         return Ok(Gate::Refused(format!("The user declined this in approval #{}{note}", item.n)));
     }
+    let (whose, who) = if request.fox == GOD { ("your session's", "your session") } else { ("the bot's", "the bot") };
     let (title, summary, on_approval) = if request.action == "signin" {
         (
             format!("Sign in to {host}"),
-            format!("{host} asks for a password Loomfox doesn't have. Sign in yourself in the bot's Browser tab."),
-            "Approve once you have signed in: the bot goes on from there.".to_string(),
+            format!("{host} asks for a password Loomfox doesn't have. Sign in yourself in {whose} Browser tab."),
+            format!("Approve once you have signed in: {who} goes on from there."),
         )
     } else {
         (
             format!("Fill the saved password on {host}"),
             format!("{}. \"Ask me each time a password is filled\" is on.", request.detail),
-            "Loomfox types the saved sign-in into the page once. The bot never sees the password.".to_string(),
+            format!("Loomfox types the saved sign-in into the page once. {} never sees the password.", if request.fox == GOD { "Your session" } else { "The bot" }),
         )
     };
     let made = approval::create(
@@ -1201,6 +1234,62 @@ mod tests {
         }
         assert!(approval::list(&co).is_empty());
         assert_eq!(gate(&co, &request("read", "about:blank")).unwrap(), Gate::Go { approval: None });
+    }
+
+    #[test]
+    fn you_browse_under_your_own_rules_log_and_approvals_in_the_you_folder() {
+        let (_dir, co) = company();
+        assert_eq!(browser(&co, GOD).unwrap(), Browser::default(), "you start with the bots' defaults");
+        assert!(!co.join("you").exists(), "reading your rules makes nothing");
+        add_site(&co, GOD, "kilnsupply.example.com").unwrap();
+        assert!(co.join("you/browser.toml").is_file());
+        assert!(browser(&co, "rae").unwrap().sites.is_empty(), "your rules are yours alone");
+        let mine = |action: &str, url: &str| Request { fox: GOD.into(), ..request(action, url) };
+        assert_eq!(gate(&co, &mine("read", "https://kilnsupply.example.com/")).unwrap(), Gate::Go { approval: None });
+        let Gate::Waiting(item) = gate(&co, &mine("send", "https://kilnsupply.example.com/quote")).unwrap() else { panic!("asks you") };
+        assert_eq!(item.requested_by, GOD);
+        assert_eq!(item.browser.as_ref().map(|step| step.fox.as_str()), Some(GOD));
+        assert_eq!(approval::requester_words(&item.requested_by).as_deref(), Some("You"));
+        // A bot's step on the same site doesn't use your approval.
+        assert!(matches!(gate(&co, &request("send", "https://kilnsupply.example.com/quote")).unwrap(), Gate::Waiting(other) if other.n != item.n));
+        let step = Step {
+            ts: "2026-12-10T12:00:00Z".into(),
+            step: "open".into(),
+            action: "read".into(),
+            url: "https://kilnsupply.example.com/".into(),
+            detail: String::new(),
+            task: Some("3".into()),
+            project: Some("kiln".into()),
+            outcome: Outcome::Done,
+            approval: None,
+            note: String::new(),
+        };
+        log_step(&co, GOD, &step).unwrap();
+        assert!(co.join("you/browser.jsonl").is_file());
+        assert!(steps(&co, "rae", None).is_empty());
+        assert_eq!(task_steps(&co, "kiln", "3").into_iter().map(|(who, _)| who).collect::<Vec<_>>(), vec![GOD.to_string()]);
+        assert!(last_steps(&co).contains_key(GOD));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_you_folder_is_refused() {
+        let (dir, co) = company();
+        std::os::unix::fs::symlink(dir.path(), co.join("you")).unwrap();
+        assert!(add_site(&co, GOD, "example.com").is_err());
+        assert!(log_step(&co, GOD, &Step {
+            ts: String::new(),
+            step: "open".into(),
+            action: "read".into(),
+            url: String::new(),
+            detail: String::new(),
+            task: None,
+            project: None,
+            outcome: Outcome::Done,
+            approval: None,
+            note: String::new(),
+        })
+        .is_err());
     }
 
     #[test]

@@ -414,11 +414,25 @@ pub fn connector(global: &Global, command: crate::cli::ConnectorCommand) -> Resu
                 Fail::from(format!("{id} isn't in the connectors list: {}.", ids.join(", ")))
             })?;
             let session = agent_session();
-            let from = session
-                .as_ref()
-                .and_then(|session| session.fox.clone())
-                .ok_or("Only a bot asks for a connector; you can give one on the bot's Connectors tab.")?;
-            let fox = here.fox(fox.as_deref().unwrap_or(&from))?;
+            // A bot's session asks as its bot; a session of yours (or your own shell) asks as you,
+            // for the bot it names. Either way it waits in Needs you: an agent never decides.
+            let from = match session.as_ref() {
+                Some(session) => match session.fox.clone().filter(|fox| !fox.is_empty()) {
+                    Some(own) => own,
+                    None if session.agent == "unknown" => {
+                        return Err(Fail { message: "Loomfox can't read this session's file, so it can't tell who asks.".into(), code: 3 });
+                    },
+                    None => fox::GOD.to_string(),
+                },
+                None => fox::GOD.to_string(),
+            };
+            let fox = match fox.as_deref() {
+                Some(named) => here.fox(named)?,
+                None if from == fox::GOD => {
+                    return Err("Loomfox connectors go to bots; your own sessions keep your agent's own setup. Say which bot gets it: --for WORKER.".into());
+                },
+                None => here.fox(&from)?,
+            };
             if worker::worker_connectors(&here.company.path, &fox.id).iter().any(|(connector, level)| connector.id == entry.id && *level == access) {
                 return Err(format!("{} already has {} ({access}).", fox.name, entry.name).into());
             }

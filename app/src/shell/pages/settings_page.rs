@@ -120,9 +120,9 @@ impl Shell {
             SettingsSection::Worker => self.load_worker_settings(window, cx),
             SettingsSection::Storage => self.refresh_storage(cx),
             SettingsSection::Globes => self.open_globe_settings(cx),
+            SettingsSection::You => self.load_you_settings(),
             SettingsSection::Agents
             | SettingsSection::Hire
-            | SettingsSection::You
             | SettingsSection::Connectors
             | SettingsSection::Library
             | SettingsSection::Notifications => {},

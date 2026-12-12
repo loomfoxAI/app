@@ -440,11 +440,13 @@ impl Shell {
             );
         }
         if !is_main {
-            let base = if work.base.is_empty() { "main".to_string() } else { work.base.clone() };
+            // An empty base is a reading still on its way: no branch is named until it lands.
+            let base = (!work.base.is_empty()).then(|| loomfox_core::task::merge_target(&work.base).to_string());
+            let into = base.as_ref().map(|base| format!("Into {base}"));
             let (pr_path, merge_path) = (path.clone(), path.clone());
             let pr = self.tasks.prs.get(&path).map(|pr| pr.summary());
             body = body
-                .child(group_name(format!("Into {base}"), theme))
+                .children(into.map(|into| group_name(into, theme)))
                 .child(
                     div()
                         .flex()
@@ -476,7 +478,10 @@ impl Shell {
                         }),
                 )
                 .when_some(pr, |this, pr| this.child(help(pr, theme)))
-                .child(help(format!("Merging moves the work into repo/ on {base}. The worktree can then be removed."), theme));
+                .child(help(match &base {
+                    Some(base) => format!("Merging moves the work into repo/ on {base}. The worktree can then be removed."),
+                    None => "Merging moves the work into repo/ on its base branch. The worktree can then be removed.".into(),
+                }, theme));
         }
         let right = totals.map(|(added, removed)| format!("+{added} −{removed}"));
         div()

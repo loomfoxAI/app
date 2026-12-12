@@ -1193,6 +1193,30 @@ mod tests {
     }
 
     #[test]
+    fn the_lead_is_found_by_place_not_by_role_name() {
+        let bot = |id: &str, role: Option<&str>, reports_to: &str| super::FoxView {
+            id: id.into(),
+            name: id.into(),
+            role: role.map(str::to_string),
+            reports_to: reports_to.into(),
+            ..super::FoxView::default()
+        };
+        let mut company = super::CompanyView {
+            profiles: vec![bot("fern", Some("Frontend"), "reed"), bot("reed", Some("CEO"), fox::GOD)],
+            ..super::CompanyView::default()
+        };
+        assert_eq!(company.lead(None).map(|fox| fox.id.as_str()), Some("reed"));
+        // The role renamed: still the lead, as the top bot.
+        company.profiles[1].role = Some("Founder".into());
+        assert_eq!(company.lead(None).map(|fox| fox.id.as_str()), Some("reed"));
+        company.profiles[1].role = None;
+        assert_eq!(company.lead(None).map(|fox| fox.id.as_str()), Some("reed"));
+        // A pending hire leads no one.
+        company.profiles[1].pending = true;
+        assert_eq!(company.lead(None).map(|fox| fox.id.as_str()), Some("fern"));
+    }
+
+    #[test]
     fn a_launch_opens_the_chosen_globe_else_the_last_else_the_first() {
         use crate::ui_state::LaunchGlobe;
         let accounts = ["client-work", "personal", "side"];

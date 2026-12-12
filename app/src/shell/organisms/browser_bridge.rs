@@ -13,6 +13,7 @@ use loomfox_core::approval::{self, Kind, Status};
 use loomfox_core::browser::{self, Element, Gate, Outcome, Step};
 use serde_json::{Value, json};
 
+use crate::data::WorktreeRow;
 use crate::shell::Shell;
 use crate::shell::organisms::browser::{Asking, BrowserEvent, BrowserView, Driver};
 use crate::shell::templates::companies::NeedAction;
@@ -163,9 +164,18 @@ pub fn start(window: WindowHandle<Shell>, cx: &mut App) {
     .detach();
 }
 
+/// Your row for a Browser tab your session drives: the You row (no bot, no task) whose folder
+/// holds `dir`, the deepest when several do, else the first You row.
+fn you_row<'a>(rows: &'a [WorktreeRow], dir: Option<&std::path::Path>) -> Option<&'a WorktreeRow> {
+    let yours = || rows.iter().filter(|row| row.fox.is_none() && row.task.is_none());
+    dir.and_then(|dir| yours().filter(|row| dir.starts_with(&row.path)).max_by_key(|row| row.path.components().count()))
+        .or_else(|| yours().next())
+}
+
 impl Shell {
-    /// The bot a request is for, checked against the companies this app shows.
-    fn browser_driver(&self, request: &Value) -> Result<Driver, String> {
+    /// Who a request is for (a bot, or you), checked against the companies this app shows, and
+    /// the folder its session runs in.
+    fn browser_driver(&self, request: &Value) -> Result<(Driver, Option<PathBuf>), String> {
         let path = request["company"].as_str().unwrap_or_default();
         let company = self
             .companies
@@ -173,19 +183,36 @@ impl Shell {
             .find(|company| company.path.as_os_str() == path)
             .ok_or("That company isn't open in the Loomfox app.")?;
         let fox = request["worker"].as_str().unwrap_or_default();
+        let task = request["task"].as_str().filter(|task| !task.is_empty()).map(String::from);
+        let dir = request["dir"].as_str().filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        if fox == loomfox_core::fox::GOD {
+            return Ok((Driver::you(company.path.clone(), task), dir));
+        }
         let profile = company
             .profiles
             .iter()
             .find(|profile| profile.id == fox)
             .ok_or_else(|| format!("{} has no bot {fox}.", company.name))?;
-        let task = request["task"].as_str().filter(|task| !task.is_empty()).map(String::from);
-        Ok(Driver { company: company.path.clone(), fox: profile.id.clone(), name: profile.name.clone(), task })
+        Ok((Driver { company: company.path.clone(), fox: Some(profile.id.clone()), name: profile.name.clone(), task }, dir))
     }
 
-    /// The bot's Browser tab, made in the row of its task (else its own row) if it has none.
+    /// The driver's Browser tab, made if it has none: a bot's in the row of its task (else its
+    /// own row), yours in the You row of `dir` (the folder your session runs in), else of the
+    /// company's first project with one.
     pub(in crate::shell) fn bot_browser(
         &mut self,
         driver: Driver,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<Entity<BrowserView>, String> {
+        self.driver_browser(driver, None, window, cx)
+    }
+
+    /// [`Self::bot_browser`], with the folder a session of yours runs in.
+    pub(in crate::shell) fn driver_browser(
+        &mut self,
+        driver: Driver,
+        dir: Option<&std::path::Path>,
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Result<Entity<BrowserView>, String> {
@@ -197,13 +224,16 @@ impl Shell {
             return Ok(view);
         }
         let company = self.companies.iter().find(|company| company.path == driver.company).ok_or("That company isn't open.")?;
-        let row = company
-            .rows
-            .iter()
-            .find(|row| driver.task.is_some() && row.task.as_ref().map(|task| &task.key) == driver.task.as_ref())
-            .or_else(|| company.rows.iter().find(|row| row.fox.as_deref() == Some(driver.fox.as_str())))
-            .or_else(|| company.rows.first())
-            .ok_or("The company has no project to hold a Browser tab.")?;
+        let row = match driver.fox.as_deref() {
+            Some(fox) => company
+                .rows
+                .iter()
+                .find(|row| driver.task.is_some() && row.task.as_ref().map(|task| &task.key) == driver.task.as_ref())
+                .or_else(|| company.rows.iter().find(|row| row.fox.as_deref() == Some(fox))),
+            None => you_row(&company.rows, dir),
+        }
+        .or_else(|| company.rows.first())
+        .ok_or("The company has no project to hold a Browser tab.")?;
         let path = row.path.clone();
         let fox = driver.fox.clone();
         let view = cx.new(|cx| BrowserView::for_bot(driver, window, cx));
@@ -219,7 +249,7 @@ impl Shell {
             }
         })
         .detach();
-        self.push_tab(&path, OpenTab { tab: Tab::Browser(view.clone()), fox: Some(fox), name: None }, cx);
+        self.push_tab(&path, OpenTab { tab: Tab::Browser(view.clone()), fox, name: None }, cx);
         self.sync_browser_asks(cx);
         cx.notify();
         Ok(view)
@@ -243,7 +273,7 @@ impl Shell {
                         .iter()
                         .filter(|item| item.kind == Kind::Browser && item.waiting(now))
                         .filter_map(|item| {
-                            let step = item.browser.as_ref().filter(|step| step.fox == driver.fox)?;
+                            let step = item.browser.as_ref().filter(|step| step.fox == driver.id())?;
                             Some(Asking {
                                 n: item.n,
                                 title: item.title.clone(),
@@ -300,8 +330,12 @@ impl Shell {
         let Some(company) = self.companies.iter().find(|own| own.path == company) else { return };
         let Some(item) = company.home.approvals.iter().find(|item| item.n == n).cloned() else { return };
         let Some(step) = item.browser.clone() else { return };
-        let name = company.profile(&step.fox).map(|fox| fox.name.clone()).unwrap_or_else(|| step.fox.clone());
-        let driver = Driver { company: company.path.clone(), fox: step.fox.clone(), name, task: item.task.clone() };
+        let driver = if step.fox == loomfox_core::fox::GOD {
+            Driver::you(company.path.clone(), item.task.clone())
+        } else {
+            let name = company.profile(&step.fox).map(|fox| fox.name.clone()).unwrap_or_else(|| step.fox.clone());
+            Driver { company: company.path.clone(), fox: Some(step.fox.clone()), name, task: item.task.clone() }
+        };
         // A sign-in is the user's to do: it stays waiting for "I signed in".
         if step.action != "signin" {
             self.decide_in(driver.company.clone(), n, Status::Declined, Some(TOOK_OVER), cx);
@@ -395,7 +429,7 @@ fn log(entry: &Entry, outcome: Outcome, approval: Option<u32>, note: &str) {
         approval,
         note: note.into(),
     };
-    if let Err(error) = browser::log_step(&entry.driver.company, &entry.driver.fox, &step) {
+    if let Err(error) = browser::log_step(&entry.driver.company, entry.driver.id(), &step) {
         eprintln!("loomfox: browser step log: {error}");
     }
 }
@@ -417,10 +451,10 @@ async fn sign_in(
         log(entry, outcome, None, &why);
         reply(status, why)
     };
-    let rules = browser::browser(&driver.company, &driver.fox).map_err(|why| fail(Outcome::Failed, "failed", why))?;
+    let rules = browser::browser(&driver.company, driver.id()).map_err(|why| fail(Outcome::Failed, "failed", why))?;
     let host = browser::host_of(entry.url).unwrap_or_default();
     let request = |action: &str, detail: String| browser::Request {
-        fox: driver.fox.clone(),
+        fox: driver.id().to_string(),
         action: action.into(),
         url: entry.url.into(),
         detail,
@@ -448,10 +482,13 @@ async fn sign_in(
             return Err(fail(
                 Outcome::Refused,
                 "refused",
-                format!(
-                    "Loomfox has no saved sign-in for {host}, and {} doesn't pause for passwords. Ask the user to save one in Settings › {} › Browser.",
-                    driver.name, driver.name
-                ),
+                match driver.fox {
+                    Some(_) => format!(
+                        "Loomfox has no saved sign-in for {host}, and {} doesn't pause for passwords. Ask the user to save one in Settings › {} › Browser.",
+                        driver.name, driver.name
+                    ),
+                    None => format!("Loomfox has no saved sign-in for {host}, and your browser rules don't pause for passwords."),
+                },
             ));
         }
         let waiting = |n: u32| {
@@ -469,7 +506,7 @@ async fn sign_in(
         };
         used = ask(request("password", format!("Fill the saved sign-in for {}", saved.username)), &waiting)?;
     }
-    let password = match browser::password(&driver.company, &driver.fox, &saved) {
+    let password = match browser::password(&driver.company, driver.id(), &saved) {
         Ok(Some(password)) => password,
         Ok(None) => {
             let why = format!("The password for {} on {} isn't in the Keychain anymore. Ask the user to save it again.", saved.username, saved.host);
@@ -536,12 +573,12 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     if browser::action_for(&step).is_none() {
         return reply("refused", format!("There is no browser step {step}."));
     }
-    let driver = match window.update(cx, |shell, _, _| shell.browser_driver(request)) {
-        Ok(Ok(driver)) => driver,
+    let (driver, dir) = match window.update(cx, |shell, _, _| shell.browser_driver(request)) {
+        Ok(Ok(found)) => found,
         Ok(Err(why)) => return reply("failed", why),
         Err(_) => return reply("failed", "The Loomfox window is closed."),
     };
-    let view = match window.update(cx, |shell, window, cx| shell.bot_browser(driver.clone(), window, cx)) {
+    let view = match window.update(cx, |shell, window, cx| shell.driver_browser(driver.clone(), dir.as_deref(), window, cx)) {
         Ok(Ok(view)) => view,
         Ok(Err(why)) => return reply("failed", why),
         Err(_) => return reply("failed", "The Loomfox window is closed."),
@@ -562,7 +599,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             None => {
                 return reply(
                     "failed",
-                    format!("Nothing is open in {}'s browser yet. Start with `loomfox browser open URL`.", driver.name),
+                    format!("Nothing is open in {} browser yet. Start with `loomfox browser open URL`.", driver.whose()),
                 );
             },
         }
@@ -602,7 +639,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let gate = browser::gate(
         &driver.company,
         &browser::Request {
-            fox: driver.fox.clone(),
+            fox: driver.id().to_string(),
             action: action.into(),
             url: url.clone(),
             detail: detail.clone(),
@@ -639,11 +676,11 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             // "Always on this site" lets the step's pages stay on that site, as its approval would,
             // and no further.
             let always = host.as_deref().is_some_and(|host| {
-                browser::browser(&driver.company, &driver.fox).is_ok_and(|rules| rules.always_allows(host, action))
+                browser::browser(&driver.company, driver.id()).is_ok_and(|rules| rules.always_allows(host, action))
             });
             let passes = step == "open"
                 || step == "back"
-                || (approval.is_some() || always) && browser::approval_opens(&driver.company, &driver.fox, &url);
+                || (approval.is_some() || always) && browser::approval_opens(&driver.company, driver.id(), &url);
             view.pass_host(if passes { host.clone() } else { None });
             view.take_blocked();
             if step == "open" {
@@ -698,5 +735,73 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     match page {
         Some(page) => json!({ "status": "done", "page": page, "message": note, "approval": approval }),
         None => json!({ "status": "done", "message": format!("Done, but the page couldn't be read yet. Try `loomfox browser read`. {note}") }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::you_row;
+    use crate::data::{TaskRow, WorktreeRow};
+    use crate::shell::organisms::browser::Driver;
+
+    fn row(path: &str, fox: Option<&str>, task: bool) -> WorktreeRow {
+        let task = task.then(|| TaskRow {
+            key: "3".into(),
+            n: None,
+            id: None,
+            goal: None,
+            parent: None,
+            deps: Vec::new(),
+            blocked: None,
+            title: String::new(),
+            body: String::new(),
+            status: loomfox_core::task::TaskStatus::Todo,
+            agent: None,
+            base: None,
+            branch: None,
+            ahead: None,
+            legacy: false,
+            updated: String::new(),
+            pr: None,
+            merges_on_github: false,
+            archived: false,
+        });
+        WorktreeRow {
+            project: 0,
+            kind: loomfox_core::WorktreeKind::Main,
+            fox: fox.map(String::from),
+            label: "main".into(),
+            path: PathBuf::from(path),
+            exists: true,
+            task,
+        }
+    }
+
+    #[test]
+    fn your_sessions_tab_goes_to_the_you_row_it_runs_in() {
+        let rows = vec![
+            row("/co/projects/shop/work/3", Some("rae"), true),
+            row("/co/projects/shop/repo", None, false),
+            row("/co/projects/test/repo", None, false),
+            row("/co/projects/test/work/4", None, true),
+        ];
+        let at = |dir: Option<&str>| you_row(&rows, dir.map(Path::new)).map(|row| row.path.to_string_lossy().to_string());
+        assert_eq!(at(Some("/co/projects/test/repo/src")).as_deref(), Some("/co/projects/test/repo"));
+        assert_eq!(at(Some("/co/projects/shop/repo")).as_deref(), Some("/co/projects/shop/repo"));
+        // Not a bot's row nor a task's, even when the session runs inside it: your first row then.
+        assert_eq!(at(Some("/co/projects/shop/work/3")).as_deref(), Some("/co/projects/shop/repo"));
+        assert_eq!(at(None).as_deref(), Some("/co/projects/shop/repo"));
+        assert_eq!(you_row(&rows[..1], None).map(|row| row.path.clone()), None);
+    }
+
+    #[test]
+    fn a_tab_you_drive_keeps_your_rules_under_god() {
+        let you = Driver::you(PathBuf::from("/co"), None);
+        assert_eq!((you.id(), you.who().as_str(), you.whose().as_str()), (loomfox_core::fox::GOD, "Your session", "Your session's"));
+        let rae = Driver { company: PathBuf::from("/co"), fox: Some("rae".into()), name: "Rae".into(), task: None };
+        assert_eq!((rae.id(), rae.who().as_str(), rae.whose().as_str()), ("rae", "Rae", "Rae's"));
+        assert_ne!(you.fox, rae.fox);
     }
 }

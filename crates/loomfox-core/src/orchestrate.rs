@@ -702,6 +702,6 @@ mod tests {
         assert_ne!(item.requested_by, GOD);
         assert_eq!(crate::approval::requester_words(&item.requested_by).as_deref(), Some("Run #7 (no bot)"));
         assert_eq!(crate::approval::requester_words("sam"), None);
-        assert_eq!(crate::approval::requester_words(GOD), None);
+        assert_eq!(crate::approval::requester_words(GOD).as_deref(), Some("You"));
     }
 }
