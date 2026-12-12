@@ -230,6 +230,14 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     1" at the time of the alert, with Raise budget (the bot's Budget tab). `FoxView.budget_alert`
     is this month's alert only: budgets run by calendar month, so last month's warning is gone
     with the reset. The percent and amounts are the bot's budget now, not when it was posted.
+  - Run summary and Failed: a run a channel's post woke (`dispatch::Run.channel`) shows in that
+    channel once it ended (`loomfox done`, else its program exited), under its bot at that time
+    (`HomeView.channel_runs`, `data::channel_runs`; usage over every month through
+    `usage::with_usage`). Its word is the bot page's (`task_state::run_outcome`): "Done · Run 3
+    · 14m · 41k tokens · $0.62", with only what was recorded; the card opens the run on the
+    bot's Runs tab. A failed one reads "Run 12 failed · exit 1" with what its hooks last said
+    it was doing (else the same line) and Open log (the same run). No Retry: nothing re-runs a
+    dispatch.
   - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
     --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
     whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps

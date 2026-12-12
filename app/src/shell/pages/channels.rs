@@ -1708,7 +1708,7 @@ impl Shell {
         // A run's skill changes: one card, where its first change was recorded.
         let (skill_cards, skill_folded) = crate::shell::organisms::chat_cards::skill_groups(posts);
         // Approvals filed here sit among the posts at their own times.
-        let mut cards = crate::shell::organisms::chat_cards::stream_cards(&company.home.approvals, &item.name).into_iter().peekable();
+        let mut cards = crate::shell::organisms::chat_cards::stream_cards(&company.home.approvals, &company.home.channel_runs, &item.name).into_iter().peekable();
         let mut card_rows = |before: Option<u64>, body: &mut Vec<AnyElement>, last_day: &mut String, cx: &mut Context<Self>| {
             while let Some((at, card)) = cards.next_if(|(at, _)| before.is_none_or(|before| *at <= before)) {
                 let day = crate::shell::organisms::home_work::day_word(at, now);
@@ -1718,12 +1718,19 @@ impl Shell {
                 }
                 use crate::shell::organisms::chat_cards::StreamCard;
                 let n = match card {
+                    StreamCard::RunEnded(n) => {
+                        if let Some(run) = company.home.channel_runs.iter().find(|run| run.n == n) {
+                            body.push(self.run_post(company, run, theme, cx));
+                        }
+                        continue;
+                    },
                     StreamCard::Ask(n) | StreamCard::Granted(n) => n,
                 };
                 let Some(ask) = company.home.approvals.iter().find(|ask| ask.n == n) else { continue };
                 match card {
                     StreamCard::Ask(_) => body.push(self.approval_post(company, ask, now, theme, cx)),
                     StreamCard::Granted(_) => body.extend(self.granted_post(company, ask, theme, cx)),
+                    StreamCard::RunEnded(_) => {},
                 }
             }
         };

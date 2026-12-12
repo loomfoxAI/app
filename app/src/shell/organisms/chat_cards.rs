@@ -32,11 +32,13 @@ pub(in crate::shell) enum StreamCard {
     /// A hire or a connector from the channel was approved: Loomfox says the bot joined, or
     /// the connector is connected, at the time you approved.
     Granted(u32),
+    /// A run this channel woke ended: its summary, or what failed.
+    RunEnded(u32),
 }
 
 /// The cards `approvals` filed to `channel` add to its stream, oldest first, each with its time
 /// (Unix seconds).
-pub(in crate::shell) fn stream_cards(approvals: &[Approval], channel: &str) -> Vec<(u64, StreamCard)> {
+pub(in crate::shell) fn stream_cards(approvals: &[Approval], runs: &[crate::data::ChannelRun], channel: &str) -> Vec<(u64, StreamCard)> {
     let mut cards: Vec<(u64, StreamCard)> = Vec::new();
     for item in approvals.iter().filter(|item| item.channel.as_deref().map(|name| name.trim_start_matches('#')) == Some(channel)) {
         let asked = loomfox_core::time::parse_rfc3339(&item.created).unwrap_or(0);
@@ -49,7 +51,8 @@ pub(in crate::shell) fn stream_cards(approvals: &[Approval], channel: &str) -> V
             cards.push((at.max(asked), StreamCard::Granted(item.n)));
         }
     }
-    cards.sort_by_key(|(at, card)| (*at, matches!(card, StreamCard::Granted(_))));
+    cards.extend(runs.iter().filter(|run| run.channel == channel).map(|run| (run.ended, StreamCard::RunEnded(run.n))));
+    cards.sort_by_key(|(at, card)| (*at, !matches!(card, StreamCard::Ask(_))));
     cards
 }
 
@@ -154,6 +157,22 @@ pub(in crate::shell) fn budget_line(budget: loomfox_core::Budget, month: &str) -
         dollars(budget.used as f64 / 100.0),
         dollars(budget.limit as f64 / 100.0)
     )
+}
+
+/// A run summary's line: "Run 3 · 14m · 41k tokens · $0.62", with only what was recorded.
+pub(in crate::shell) fn run_line(run: &crate::data::ChannelRun) -> String {
+    let mut parts = vec![format!("Run {}", run.n)];
+    let secs = run.ended.saturating_sub(run.session.started);
+    if run.session.started > 0 && secs > 0 {
+        parts.push(if secs < 60 { format!("{secs}s") } else if secs < 3600 { format!("{}m", secs / 60) } else { format!("{}h {}m", secs / 3600, secs / 60 % 60) });
+    }
+    if let Some(tokens) = run.tokens.filter(|tokens| *tokens > 0) {
+        parts.push(if tokens >= 1000 { format!("{}k tokens", (tokens + 500) / 1000) } else { format!("{tokens} tokens") });
+    }
+    if let Some(usd) = run.usd {
+        parts.push(dollars(usd));
+    }
+    parts.join(" · ")
 }
 
 /// A connectors list entry's name ("Notion"), else its id.
@@ -644,6 +663,74 @@ impl Shell {
         Some(probed("dm-budget", div().child(loomfox_line(at, theme)).child(card)))
     }
 
+    /// A run the channel woke, ended, under its bot at the time it ended (the Chat elements
+    /// board's Run summary, and Failed when it failed): Done with "Run 3 · 14m · 41k tokens ·
+    /// $0.62", or "Run 3 failed · exit 1" with what it was last doing. The card opens the run on
+    /// the bot's page (Open log on a failed one). Only what its session and usage recorded.
+    pub(in crate::shell) fn run_post(&self, company: &CompanyView, run: &crate::data::ChannelRun, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let n = run.n;
+        let by = run.fox.clone().unwrap_or_default();
+        let (face, header) = self.card_header(company, &by, run.ended, theme);
+        let open = {
+            let (fox, file) = (by.clone(), run.session.file.clone());
+            move |this: &mut Shell, cx: &mut Context<Shell>| {
+                this.go(Page::Worker(fox.clone()), cx);
+                this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Runs;
+                this.co.bot.run = Some(file.clone());
+                cx.notify();
+            }
+        };
+        let card = if run.failed() {
+            let outcome = run.session.outcome();
+            let title = match outcome.strip_prefix("failed (").and_then(|rest| rest.strip_suffix(')')) {
+                Some(exit) => format!("Run {n} failed · {exit}"),
+                None => format!("Run {n} failed"),
+            };
+            let line = run.session.detail.clone().filter(|detail| !detail.trim().is_empty()).unwrap_or_else(|| run_line(run));
+            let mark = div()
+                .flex_none()
+                .size(px(16.0))
+                .rounded_full()
+                .bg(brand::failed())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(brand::ink())
+                .child("×");
+            self.card_frame(false, theme)
+                .border_color(brand::failed().opacity(0.45))
+                .child(mark)
+                .child(two_lines(title, line, self.mono.clone(), theme))
+                .child(probed(
+                    format!("ch-run-log-{n}"),
+                    Button::new(("ch-run-log", n as usize), "Open log")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .on_click(cx.listener(move |this, _, _, cx| open(this, cx))),
+                ))
+                .into_any_element()
+        } else {
+            // The word the bot page's Runs tab gives it.
+            let (glyph, word) = crate::shell::molecules::task_state::run_outcome(&run.session);
+            let card = self
+                .card_frame(false, theme)
+                .id(SharedString::from(format!("ch-run-card-{n}")))
+                .cursor_pointer()
+                .hover(|this| this.bg(theme.accent))
+                .on_click(cx.listener(move |this, _, _, cx| open(this, cx)))
+                .child(glyph_badge(glyph, word, format!("ch-run-{n}"), theme, cx))
+                .child(div().flex_1().min_w_0().text_sm().child(run_line(run)));
+            probed(format!("ch-run-card-{n}"), card)
+        };
+        probed(
+            format!("ch-run-{n}"),
+            div().flex().items_start().gap_3().px_2().py_1().child(face).child(div().flex_1().min_w_0().child(header).child(card)),
+        )
+    }
+
     /// A bot's Skills tab, or Companies › Skills for the company library.
     fn open_skills_of(&mut self, to: &str, cx: &mut Context<Self>) {
         if to == COMPANY_LIBRARY {
@@ -920,7 +1007,7 @@ mod tests {
             asked(4, None, Kind::Budget, Status::Pending, "2026-12-12T10:00:00Z", None),
             asked(5, Some("shop-launch"), Kind::Hire, Status::Declined, "2026-12-12T09:00:00Z", Some("2026-12-12T09:05:00Z")),
         ];
-        let cards: Vec<StreamCard> = stream_cards(&approvals, "shop-launch").into_iter().map(|(_, card)| card).collect();
+        let cards: Vec<StreamCard> = stream_cards(&approvals, &[], "shop-launch").into_iter().map(|(_, card)| card).collect();
         assert_eq!(cards, [StreamCard::Ask(5), StreamCard::Ask(2), StreamCard::Ask(1), StreamCard::Granted(1)]);
     }
 
@@ -980,6 +1067,29 @@ mod tests {
         assert_eq!(skills_title(&cards["a"]), "Skills added · 2 bots · 4 skills");
         assert_eq!(skills_title(&cards["f"]), "Skills changed · 1 bot · 2 skills");
         assert_eq!(skills_title(&[change("iris", &[], &["qa"])]), "Skills removed · 1 bot · 1 skill");
+    }
+
+    #[test]
+    fn a_run_that_ended_reads_its_time_tokens_and_cost_and_lands_in_its_channel() {
+        use crate::data::ChannelRun;
+        let session = |exit_code: Option<i32>| loomfox_core::usage::Session { started: 1000, exited: true, exit_code, ..Default::default() };
+        let run = ChannelRun {
+            n: 3,
+            channel: "shop-launch".into(),
+            ended: 1000 + 14 * 60 + 20,
+            session: session(Some(0)),
+            tokens: Some(41_200),
+            usd: Some(0.62),
+            ..ChannelRun::default()
+        };
+        assert_eq!(run_line(&run), "Run 3 · 14m · 41k tokens · $0.62");
+        assert!(!run.failed());
+        // Only what was recorded.
+        assert_eq!(run_line(&ChannelRun { tokens: None, usd: None, ..run.clone() }), "Run 3 · 14m");
+        assert!(ChannelRun { session: session(Some(1)), ..run.clone() }.failed());
+        let other = ChannelRun { n: 4, channel: "general".into(), ..run.clone() };
+        let cards: Vec<StreamCard> = stream_cards(&[], &[run, other], "shop-launch").into_iter().map(|(_, card)| card).collect();
+        assert_eq!(cards, [StreamCard::RunEnded(3)]);
     }
 
     #[test]

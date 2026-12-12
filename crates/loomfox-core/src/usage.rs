@@ -723,6 +723,11 @@ pub fn fox_runs(company: &Path, fox: &str) -> Vec<Run> {
 fn runs_where(company: &Path, keep: impl Fn(&Session) -> bool) -> Vec<Run> {
     let sessions: Vec<Session> =
         sessions(company).into_iter().filter(|session| session.agent != "shell" && keep(session)).collect();
+    with_usage(company, sessions)
+}
+
+/// `sessions` with their usage over every month (for sessions already read).
+pub fn with_usage(company: &Path, sessions: Vec<Session>) -> Vec<Run> {
     if sessions.is_empty() {
         return Vec::new();
     }

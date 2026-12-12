@@ -91,6 +91,9 @@ pub struct HomeView {
     pub approvals: Vec<Approval>,
     /// Live agent sessions: working, or asking you something.
     pub runs: Vec<RunView>,
+    /// Runs a channel's post woke that have ended, oldest first: their summary goes in that
+    /// channel.
+    pub channel_runs: Vec<ChannelRun>,
     /// Tasks in progress (Doing) and waiting for review, over all projects.
     pub doing: usize,
     pub review: usize,
@@ -148,6 +151,29 @@ fn chat_lines(company: &std::path::Path) -> Vec<ChatLine> {
     lines.sort_by(|a, b| b.at.cmp(&a.at));
     lines.truncate(MESSAGES_SHOWN);
     lines
+}
+
+/// A run woken by a channel's post, once it ended: what its summary card says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelRun {
+    pub n: u32,
+    pub fox: Option<String>,
+    /// The channel's name (no `#`).
+    pub channel: String,
+    /// When it ended (Unix seconds).
+    pub ended: u64,
+    /// Its session: how it ended (as the bot page's Runs tab, which opens it by its file, says
+    /// it) and what its hooks last said it was doing.
+    pub session: usage::Session,
+    /// Over every month; None when nothing was recorded (or a model is unpriced, for `usd`).
+    pub tokens: Option<u64>,
+    pub usd: Option<f64>,
+}
+
+impl ChannelRun {
+    pub fn failed(&self) -> bool {
+        self.session.outcome().starts_with("failed")
+    }
 }
 
 /// A live agent session, from its session file.
@@ -664,7 +690,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             Some(((projects.get(row.project)?.id.clone(), task.key.clone()), task.status))
         })
         .collect();
-    let home = home(&company.path, &rows, &titles, &statuses);
+    let dispatched = loomfox_core::dispatch::list(&company);
+    let home = home(&company.path, &rows, &titles, &statuses, &dispatched);
     let ids: HashMap<(String, String), (Option<String>, String)> = rows
         .iter()
         .filter_map(|row| {
@@ -673,7 +700,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         })
         .collect();
     note_task_states(&company.path, &home.runs, &ids);
-    let live: Vec<_> = loomfox_core::dispatch::list(&company).into_iter().filter(|run| run.ended.is_none()).collect();
+    let live: Vec<_> = dispatched.into_iter().filter(|run| run.ended.is_none()).collect();
     let runs = live
         .iter()
         .map(|run| {
@@ -739,6 +766,42 @@ fn workflow_dispatch_usd(company: &loomfox_core::Company, runs: &HashMap<String,
         .collect()
 }
 
+/// The ended runs that a channel's post woke, oldest first by end, with their session's outcome
+/// and usage. A run ended when `loomfox done` said so, else when its program exited.
+fn channel_runs(company: &std::path::Path, dispatched: &[loomfox_core::dispatch::Run], sessions: &[usage::Session]) -> Vec<ChannelRun> {
+    let ended: Vec<(&loomfox_core::dispatch::Run, &usage::Session, u64)> = dispatched
+        .iter()
+        .filter(|run| run.channel.is_some())
+        .filter_map(|run| {
+            let session = sessions.iter().find(|session| session.file == run.session_file)?;
+            let at = run
+                .ended
+                .as_deref()
+                .and_then(loomfox_core::time::parse_rfc3339)
+                .or_else(|| session.exited.then_some(session.last))?;
+            Some((run, session, at))
+        })
+        .collect();
+    let used = usage::with_usage(company, ended.iter().map(|(_, session, _)| (*session).clone()).collect());
+    let mut out: Vec<ChannelRun> = ended
+        .into_iter()
+        .map(|(run, session, at)| {
+            let usage = used.iter().find(|used| used.session.file == session.file);
+            ChannelRun {
+                n: run.n,
+                fox: run.worker.clone(),
+                channel: run.channel.clone().unwrap_or_default().trim_start_matches('#').to_string(),
+                ended: at.max(session.started),
+                session: session.clone(),
+                tokens: usage.and_then(|used| Some(used.input? + used.output? + used.cached?)),
+                usd: usage.and_then(|used| used.usd),
+            }
+        })
+        .collect();
+    out.sort_by_key(|run| (run.ended, run.n));
+    out
+}
+
 /// A session without a task asks you for at most this long (the host may have gone away
 /// without saying so).
 const QUESTION_FRESH: u64 = 24 * 60 * 60;
@@ -750,6 +813,7 @@ fn home(
     rows: &[WorktreeRow],
     titles: &HashMap<(String, String), String>,
     statuses: &HashMap<(String, String), TaskStatus>,
+    dispatched: &[loomfox_core::dispatch::Run],
 ) -> HomeView {
     let month = usage::this_month();
     let spend_by_fox = usage::spend_by_fox(company, &month);
@@ -811,6 +875,7 @@ fn home(
             })
         })
         .collect();
+    let channel_runs = channel_runs(company, dispatched, &sessions);
     let tasks = || rows.iter().filter_map(|row| row.task.as_ref());
     let lines = usage::read_month(company, &month);
     let spend_report = usage::month_report(company, &month, &sessions);
@@ -824,6 +889,7 @@ fn home(
         spend_by_project: usage::spend_by_project(company, &month),
         spend_by_task: usage::spend_by_task(company),
         runs,
+        channel_runs,
         doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
         review: tasks().filter(|task| task.status == TaskStatus::Review).count(),
         goals: loomfox_core::goal::list(company),
