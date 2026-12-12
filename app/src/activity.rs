@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use loomfox_agents::SessionStatus;
 use serde::{Deserialize, Serialize};
 
-use crate::ui_state::{ActivityGroup, ActivityOptions, NotificationSettings};
+use crate::ui_state::{ActivityGroup, ActivityOptions, NotificationSettings, NoticeSound};
 
 const FILE: &str = "activity.json";
 /// How many events are kept.
@@ -357,6 +357,67 @@ pub fn should_notify(settings: &NotificationSettings, notice: Notice, muted: boo
     settings.enabled && !settings.do_not_disturb && wanted && !muted && !(settings.suppress_focused && looked_at)
 }
 
+/// The sound picker's list, as Settings › Notifications shows it (then "Add your own…").
+pub const SOUND_CHOICES: [&str; 6] = ["Chime", "Glass", "Ping", "Pop", "Purr", "Tink"];
+
+/// How long after one notice's sound another stays quiet, unless it is more urgent.
+pub const SOUND_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The system sound (in `/System/Library/Sounds`) a picker name plays. macOS has no Chime or
+/// Bonk: Chime plays Glass and Bonk plays Basso.
+pub fn system_sound(name: &str) -> &str {
+    match name {
+        "Chime" => "Glass",
+        "Bonk" => "Basso",
+        other => other,
+    }
+}
+
+impl Notice {
+    /// Which goes first when several notices sound at once: Needs you, then Failures, then the rest.
+    fn urgency(self) -> u8 {
+        match self {
+            Notice::NeedsInput => 2,
+            Notice::Failed => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// The sound `notice` plays: only when it is posted ([`should_notify`]), Sound is on and its
+/// type has one. The bell and the test have none.
+pub fn sound_for(settings: &NotificationSettings, notice: Notice, muted: bool, looked_at: bool) -> Option<&NoticeSound> {
+    if !settings.sound || !should_notify(settings, notice, muted, looked_at) {
+        return None;
+    }
+    notice_sound(settings, notice)
+}
+
+/// `notice`'s type's sound, if it has one (whether or not it would be posted).
+pub fn notice_sound(settings: &NotificationSettings, notice: Notice) -> Option<&NoticeSound> {
+    let sound = match notice {
+        Notice::NeedsInput => &settings.needs_you_sound,
+        Notice::Failed => &settings.failures_sound,
+        Notice::Complete => &settings.done_sound,
+        Notice::Bell | Notice::Test => return None,
+    };
+    (*sound != NoticeSound::None).then_some(sound)
+}
+
+/// Of the notices that sounded together (`batch`), the one to play: the most urgent, unless a
+/// sound played within [`SOUND_WINDOW`] (`last`, when and for what) that was at least as urgent.
+pub fn coalesce_sound(
+    last: Option<(std::time::Instant, Notice)>,
+    batch: &[Notice],
+    now: std::time::Instant,
+) -> Option<Notice> {
+    let pick = batch.iter().copied().max_by_key(|notice| notice.urgency())?;
+    match last {
+        Some((at, played)) if now.saturating_duration_since(at) < SOUND_WINDOW && played.urgency() >= pick.urgency() => None,
+        _ => Some(pick),
+    }
+}
+
 /// The Dock's count, as Orca's: worktrees with unread activity, when the setting is on.
 pub fn dock_count(settings: &NotificationSettings, threads: &[Thread]) -> Option<usize> {
     if !settings.enabled || !settings.dock_badge {
@@ -583,5 +644,57 @@ mod tests {
         assert_eq!(dock_count(&NotificationSettings::default(), &threads), None, "off by default");
         threads.iter_mut().for_each(|thread| thread.unread = false);
         assert_eq!(dock_count(&on, &threads), None);
+    }
+
+    #[test]
+    fn sounds_play_only_for_posted_notices() {
+        let on = NotificationSettings::default();
+        assert_eq!(sound_for(&on, Notice::NeedsInput, false, false), Some(&NoticeSound::named("Chime")));
+        assert_eq!(sound_for(&on, Notice::Failed, false, false), Some(&NoticeSound::named("Bonk")));
+        assert_eq!(sound_for(&on, Notice::Complete, false, false), Some(&NoticeSound::named("Pop")));
+        assert_eq!(sound_for(&on, Notice::Test, false, false), None, "the test has no sound");
+        let bell = NotificationSettings { terminal_bell: true, ..on.clone() };
+        assert_eq!(sound_for(&bell, Notice::Bell, false, false), None, "the bell has no row");
+        assert_eq!(sound_for(&on, Notice::NeedsInput, true, false), None, "a muted worktree is quiet");
+        assert_eq!(sound_for(&on, Notice::NeedsInput, false, true), None, "so is the tab you look at");
+        let dnd = NotificationSettings { do_not_disturb: true, ..on.clone() };
+        assert_eq!(sound_for(&dnd, Notice::NeedsInput, false, false), None, "Do Not Disturb silences it");
+        let off = NotificationSettings { enabled: false, ..on.clone() };
+        assert_eq!(sound_for(&off, Notice::Failed, false, false), None);
+        let quiet = NotificationSettings { task_complete: false, ..on.clone() };
+        assert_eq!(sound_for(&quiet, Notice::Complete, false, false), None, "a type that is off is silent");
+        let mute = NotificationSettings { sound: false, ..on.clone() };
+        assert_eq!(sound_for(&mute, Notice::NeedsInput, false, false), None, "the Sound switch");
+        let none = NotificationSettings { done_sound: NoticeSound::None, ..on };
+        assert_eq!(sound_for(&none, Notice::Complete, false, false), None);
+    }
+
+    #[test]
+    fn sounds_together_play_the_most_urgent_once() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let all = [Notice::Complete, Notice::NeedsInput, Notice::Failed];
+        assert_eq!(coalesce_sound(None, &all, now), Some(Notice::NeedsInput));
+        assert_eq!(coalesce_sound(None, &[Notice::Complete, Notice::Failed], now), Some(Notice::Failed));
+        assert_eq!(coalesce_sound(None, &[], now), None);
+        let just = Some((now, Notice::Failed));
+        let soon = now + Duration::from_millis(800);
+        assert_eq!(coalesce_sound(just, &[Notice::Complete], soon), None, "inside the window");
+        assert_eq!(coalesce_sound(just, &[Notice::Failed], soon), None, "as urgent: still one sound");
+        assert_eq!(coalesce_sound(just, &[Notice::NeedsInput], soon), Some(Notice::NeedsInput), "more urgent goes through");
+        assert_eq!(coalesce_sound(just, &[Notice::Complete], now + SOUND_WINDOW), Some(Notice::Complete), "after the window");
+    }
+
+    #[test]
+    fn picker_names_are_system_sounds() {
+        // /System/Library/Sounds on macOS 15 and 26.
+        const SYSTEM: [&str; 14] =
+            ["Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero", "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink"];
+        assert_eq!(system_sound("Chime"), "Glass");
+        assert_eq!(system_sound("Bonk"), "Basso");
+        assert_eq!(system_sound("Tink"), "Tink");
+        for name in SOUND_CHOICES.iter().chain(&["Bonk"]) {
+            assert!(SYSTEM.contains(&system_sound(name)), "{name} has no system sound");
+        }
     }
 }

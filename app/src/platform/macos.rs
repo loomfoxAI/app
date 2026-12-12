@@ -1,6 +1,6 @@
-//! macOS only: the Dock icon's badge, and which key AppKit is handling.
+//! macOS only: the Dock icon's badge, which key AppKit is handling, and sounds.
 
-use objc2::MainThreadMarker;
+use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSSound};
 use objc2_foundation::NSString;
 
@@ -35,6 +35,38 @@ pub fn play_sent_sound() {
         sound.setVolume(0.35);
         sound.play();
     }
+}
+
+thread_local! {
+    /// The notice sound playing, kept alive until the next one (a sound freed mid-play stops).
+    static NOTICE_SOUND: std::cell::RefCell<Option<objc2::rc::Retained<NSSound>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Plays a notification type's sound once, at the system's volume: a system sound by name, or
+/// the user's file. A file that is gone or not a sound plays nothing.
+pub fn play_notice_sound(sound: &crate::ui_state::NoticeSound) {
+    use crate::ui_state::NoticeSound;
+    let sound = match sound {
+        NoticeSound::None => return,
+        NoticeSound::Named(name) => NSSound::soundNamed(&NSString::from_str(crate::activity::system_sound(name))),
+        NoticeSound::File(path) => {
+            let Some(path) = path.to_str() else { return };
+            NSSound::initWithContentsOfFile_byReference(NSSound::alloc(), &NSString::from_str(path), true)
+        },
+    };
+    let Some(sound) = sound else { return };
+    NOTICE_SOUND.with(|playing| {
+        if let Some(previous) = playing.borrow_mut().take() {
+            previous.stop();
+        }
+        // A named sound is shared: the sent sound leaves "Pop" at 0.35, and `play` does nothing
+        // on one already playing.
+        sound.stop();
+        sound.setLoops(false);
+        sound.setVolume(1.0);
+        sound.play();
+        *playing.borrow_mut() = Some(sound);
+    });
 }
 
 /// Starts the system's dictation into the focused text box, as Edit › Start Dictation does.

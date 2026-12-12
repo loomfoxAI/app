@@ -84,6 +84,16 @@ pub fn play_sent_sound() {
     }
 }
 
+/// A notification type's sound, or a picker's preview (macOS only; silent offscreen).
+pub fn play_notice_sound(sound: &crate::ui_state::NoticeSound) {
+    #[cfg(target_os = "macos")]
+    if !cfg!(feature = "screenshot") {
+        macos::play_notice_sound(sound);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = sound;
+}
+
 /// Starts the system's dictation into the focused text box (macOS only; nothing offscreen).
 pub fn start_dictation() {
     #[cfg(target_os = "macos")]

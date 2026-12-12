@@ -263,6 +263,7 @@ impl Shell {
         self.activity.seen.retain(|id, _| live.contains(id));
         self.activity.changed.retain(|id, _| live.contains(id));
         let changed = !events.is_empty();
+        let mut sounds = Vec::new();
         for (path, kind, text, agent, key, id) in events {
             let notice = match kind {
                 Kind::NeedsYou => Notice::NeedsInput,
@@ -270,13 +271,16 @@ impl Shell {
                 _ => Notice::Complete,
             };
             let body = format!("{}: {text}", self.worktree_name(&path));
-            self.post_notice(notice, &key, &body, &path, id, cx);
+            if self.post_notice(notice, &key, &body, &path, id, cx) {
+                sounds.push(notice);
+            }
             self.log_activity(&path, kind, text, agent, Some(key));
         }
         for (path, key, id, text) in bells {
             let body = format!("{}: {text}", self.worktree_name(&path));
             self.post_notice(Notice::Bell, &format!("{key}#bell"), &body, &path, id, cx);
         }
+        self.play_notice_sounds(&sounds);
         self.update_dock(cx);
         if changed {
             cx.notify();

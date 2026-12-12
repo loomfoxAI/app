@@ -132,6 +132,37 @@ pub struct NotificationSettings {
     /// Nothing reaches the system's notifications until it is turned off again (the menu bar
     /// fox's Do Not Disturb, and Settings).
     pub do_not_disturb: bool,
+    /// Sound: notices play their type's sound, at the system's volume.
+    pub sound: bool,
+    /// The sound for Needs you, Failures (a failed run) and Done (a finished turn).
+    pub needs_you_sound: NoticeSound,
+    pub failures_sound: NoticeSound,
+    pub done_sound: NoticeSound,
+}
+
+/// A notification type's sound: none, one of the system's by the name Settings shows (see
+/// [`crate::activity::system_sound`]), or a sound file of the user's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeSound {
+    None,
+    Named(String),
+    File(std::path::PathBuf),
+}
+
+impl NoticeSound {
+    pub fn named(name: &str) -> Self {
+        Self::Named(name.to_string())
+    }
+
+    /// What the picker shows: the name, or the file's name.
+    pub fn label(&self) -> String {
+        match self {
+            Self::None => "None".into(),
+            Self::Named(name) => name.clone(),
+            Self::File(path) => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned()),
+        }
+    }
 }
 
 impl Default for NotificationSettings {
@@ -144,6 +175,10 @@ impl Default for NotificationSettings {
             suppress_focused: true,
             dock_badge: false,
             do_not_disturb: false,
+            sound: true,
+            needs_you_sound: NoticeSound::named("Chime"),
+            failures_sound: NoticeSound::named("Bonk"),
+            done_sound: NoticeSound::named("Pop"),
         }
     }
 }
@@ -593,5 +628,29 @@ mod tests {
         let mut pruned = back;
         assert!(pruned.prune_missing());
         assert!(pruned.muted.is_empty());
+    }
+
+    #[test]
+    fn notification_sounds_default_and_round_trip() {
+        let on = NotificationSettings::default();
+        assert!(on.sound, "Sound is on by default");
+        assert_eq!(on.needs_you_sound, NoticeSound::named("Chime"));
+        assert_eq!(on.failures_sound, NoticeSound::named("Bonk"));
+        assert_eq!(on.done_sound, NoticeSound::named("Pop"));
+        // A ui.json from before sounds keeps its toggles and gets the default sounds.
+        let old: NotificationSettings = serde_json::from_str(r#"{"enabled":true,"needs_input":false,"dock_badge":true}"#).unwrap();
+        assert!(!old.needs_input && old.dock_badge && old.sound);
+        assert_eq!(old.needs_you_sound, NoticeSound::named("Chime"));
+        let picked = NotificationSettings {
+            sound: false,
+            needs_you_sound: NoticeSound::File("/sounds/Ding.aiff".into()),
+            failures_sound: NoticeSound::None,
+            ..on
+        };
+        let json = serde_json::to_string(&picked).unwrap();
+        assert!(json.contains(r#""failures_sound":"none""#) && json.contains(r#""file":"/sounds/Ding.aiff""#), "{json}");
+        assert_eq!(serde_json::from_str::<NotificationSettings>(&json).unwrap(), picked);
+        assert_eq!(picked.needs_you_sound.label(), "Ding.aiff");
+        assert_eq!(NoticeSound::None.label(), "None");
     }
 }

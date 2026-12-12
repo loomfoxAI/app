@@ -114,6 +114,8 @@ pub struct Shell {
     /// ⌘K in Companies mode: search inside the company.
     company_find: organisms::company_find::CompanyFind,
     globe_settings: pages::globe_settings::GlobeSettings,
+    /// Settings › Notifications' open sound picker, and the last notice sound played.
+    notice_sounds: organisms::notifications::NoticeSounds,
     /// New globe, while it is open: a full page in place of the mode.
     new_globe: Option<pages::new_globe::NewGlobeUi>,
     git: HashMap<PathBuf, GitStatus>,
@@ -294,6 +296,7 @@ impl Shell {
             company_search: organisms::company_search::CompanySearch::new(company_find),
             company_find: organisms::company_find::CompanyFind::new(company_scope),
             globe_settings: pages::globe_settings::GlobeSettings::new(globe_rename),
+            notice_sounds: Default::default(),
             new_globe: None,
             git,
             mono,
