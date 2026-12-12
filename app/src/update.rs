@@ -2,6 +2,10 @@
 //! (`scripts/bundle-macos.sh --install` does that). The bundle's `Info.plist` is polled; when its
 //! `CFBundleVersion` (the build id, `version+sha[.dirty]`) differs from the one compiled into
 //! this binary, the card offers Release notes and Update (relaunch).
+//!
+//! Check for Updates looks at that bundle first, then at the newest published release of
+//! loomfoxAI/loomfox ([`check_published`]), and says which: up to date, a newer release with its
+//! page, or that it couldn't check.
 
 use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
@@ -276,6 +280,81 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
 }
 
+/// Where Check for Updates reads the newest published release of Loomfox: GitHub's releases
+/// API for loomfoxAI/loomfox, asked without a token and with a generic User-Agent, so nothing
+/// about you goes with it. `LOOMFOX_RELEASES_URL` points it elsewhere (tests, screenshots).
+pub const RELEASES_URL: &str = "https://api.github.com/repos/loomfoxAI/loomfox/releases/latest";
+
+/// What Check for Updates found among the published releases.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Published {
+    /// No release is newer than the running version (`latest` is the newest one).
+    UpToDate { latest: String },
+    /// A newer release, and its page.
+    Available { version: String, url: String },
+    /// The releases couldn't be read: offline, or GitHub said no.
+    Unknown(String),
+}
+
+/// The running version against the newest release, from the API's reply.
+pub fn published(running: &str, reply: Result<String, String>) -> Published {
+    let body = match reply {
+        Ok(body) => body,
+        Err(error) => return Published::Unknown(error),
+    };
+    let json: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(json) => json,
+        Err(_) => return Published::Unknown("GitHub's answer wasn't a release.".into()),
+    };
+    let Some(tag) = json["tag_name"].as_str().map(|tag| tag.trim().trim_start_matches('v')).filter(|tag| !tag.is_empty()) else {
+        return Published::Unknown("GitHub's answer named no release.".into());
+    };
+    let (Some(latest), Some(ours)) = (version_parts(tag), version_parts(running)) else {
+        return Published::Unknown(format!("Couldn't compare release {tag} with {running}."));
+    };
+    if latest > ours {
+        let url = json["html_url"].as_str().filter(|url| url.starts_with("https://")).unwrap_or(RELEASES_PAGE).to_string();
+        Published::Available { version: tag.to_string(), url }
+    } else {
+        Published::UpToDate { latest: tag.to_string() }
+    }
+}
+
+/// The releases page, for a release whose own page is missing from the answer.
+const RELEASES_PAGE: &str = "https://github.com/loomfoxAI/loomfox/releases";
+
+/// `0.1.10` as `[0, 1, 10]`, so versions compare by number; a pre-release or build suffix
+/// (`-beta`, `+sha`) is left out.
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    let core = version.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    core.split('.').map(|part| part.parse().ok()).collect::<Option<Vec<u64>>>().filter(|parts| !parts.is_empty())
+}
+
+/// GETs `url` through `curl` (which macOS, Windows and Linux all have): the body, or why not.
+pub fn fetch(url: &str) -> Result<String, String> {
+    let mut command = Command::new("curl");
+    command
+        .args(["--silent", "--show-error", "--fail", "--location", "--max-time", "15"])
+        .args(["--header", "Accept: application/vnd.github+json", "--user-agent", "loomfox", "--", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = loomfox_core::platform::spawn_detached(&mut command).map_err(|error| format!("Couldn't run curl: {error}"))?;
+    let output = child.wait_with_output().map_err(|error| format!("Couldn't run curl: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if said.is_empty() { "GitHub didn't answer.".into() } else { said })
+    }
+}
+
+/// Check for Updates against the published releases: blocking, so run it off the UI thread.
+pub fn check_published() -> Published {
+    let url = std::env::var("LOOMFOX_RELEASES_URL").ok().filter(|url| !url.trim().is_empty()).unwrap_or_else(|| RELEASES_URL.into());
+    published(env!("CARGO_PKG_VERSION"), fetch(&url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +449,64 @@ mod tests {
         ] {
             assert_eq!(parse_status(&bad, &bundle, now), None, "{bad}");
         }
+    }
+
+    /// A one-request server answering `status` with `body`; returns its address.
+    fn release_server(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/releases/latest", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !String::from_utf8_lossy(&seen).contains("\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&seen).to_string()
+        });
+        (address, handle)
+    }
+
+    #[test]
+    fn check_for_updates_compares_the_newest_release_by_number() {
+        let reply = |tag: &str| Ok(format!(r#"{{"tag_name": "{tag}", "html_url": "https://github.com/loomfoxAI/loomfox/releases/tag/{tag}"}}"#));
+        assert_eq!(published("0.1.3", reply("v0.1.3")), Published::UpToDate { latest: "0.1.3".into() });
+        assert_eq!(published("0.1.4", reply("v0.1.3")), Published::UpToDate { latest: "0.1.3".into() });
+        assert_eq!(
+            published("0.1.9", reply("v0.1.10")),
+            Published::Available { version: "0.1.10".into(), url: "https://github.com/loomfoxAI/loomfox/releases/tag/v0.1.10".into() }
+        );
+        assert!(matches!(published("0.1.3", Err("Could not resolve host".into())), Published::Unknown(_)));
+        assert!(matches!(published("0.1.3", Ok("<html>".into())), Published::Unknown(_)));
+        assert!(matches!(published("0.1.3", Ok("{}".into())), Published::Unknown(_)));
+        assert_eq!(version_parts("v1.2.3-beta+abc"), Some(vec![1, 2, 3]));
+        assert_eq!(version_parts("nightly"), None);
+    }
+
+    #[test]
+    fn check_for_updates_reads_the_releases_api_without_saying_who_asks() {
+        let (url, handle) = release_server("200 OK", r#"{"tag_name": "v99.0.0", "html_url": "https://github.com/loomfoxAI/loomfox/releases/tag/v99.0.0"}"#);
+        let found = published("0.1.3", fetch(&url));
+        assert_eq!(found, Published::Available { version: "99.0.0".into(), url: "https://github.com/loomfoxAI/loomfox/releases/tag/v99.0.0".into() });
+        let request = handle.join().unwrap().to_lowercase();
+        assert!(request.starts_with("get /releases/latest "), "{request}");
+        assert!(request.contains("user-agent: loomfox\r\n") && !request.contains("authorization"), "{request}");
+
+        // GitHub refusing (rate limit) and nobody answering both come back as couldn't check.
+        let (url, handle) = release_server("403 Forbidden", "{}");
+        assert!(matches!(published("0.1.3", fetch(&url)), Published::Unknown(_)));
+        handle.join().unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", closed.local_addr().unwrap());
+        drop(closed);
+        assert!(matches!(published("0.1.3", fetch(&url)), Published::Unknown(_)));
     }
 }
