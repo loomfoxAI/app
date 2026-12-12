@@ -2,7 +2,6 @@
 //! boots the one picked, and shows its screen by polling `simctl io <udid> screenshot`. simctl
 //! has no way to send taps, so input goes through the Simulator app ("Open in Simulator").
 
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,7 +67,7 @@ fn version_key(runtime: &str) -> (String, Vec<u32>) {
 }
 
 fn simctl(args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("xcrun").arg("simctl").args(args).output().map_err(|error| error.to_string())?;
+    let output = loomfox_core::platform::command("xcrun").arg("simctl").args(args).output().map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -224,7 +223,7 @@ impl SimulatorView {
     fn open_in_simulator(&self) {
         if let Some(device) = &self.device {
             let _ =
-                Command::new("open").args(["-a", "Simulator", "--args", "-CurrentDeviceUDID", &device.udid]).spawn();
+                loomfox_core::platform::command("open").args(["-a", "Simulator", "--args", "-CurrentDeviceUDID", &device.udid]).spawn();
         }
     }
 

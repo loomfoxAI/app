@@ -13,7 +13,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// One configured check.
@@ -68,7 +68,7 @@ pub fn configured(project_dir: &Path) -> Vec<Check> {
 /// Runs `check` in `dir` through the shell, stopped after `timeout`.
 pub fn run(dir: &Path, check: &Check, timeout: Duration) -> Outcome {
     let shell = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
-    let child = Command::new(shell.0)
+    let child = crate::platform::command(shell.0)
         .arg(shell.1)
         .arg(&check.command)
         .current_dir(dir)

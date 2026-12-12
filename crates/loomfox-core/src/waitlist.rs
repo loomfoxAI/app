@@ -13,7 +13,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 
@@ -123,7 +123,7 @@ pub fn send(base: &str, email: &str) -> Result<(), String> {
         body.replace('\\', "\\\\").replace('"', "\\\"")
     );
     let url = format!("{}/api/waitlist", base.trim_end_matches('/'));
-    let mut command = Command::new("curl");
+    let mut command = crate::platform::command("curl");
     command
         .args(["--silent", "--show-error", "--max-time", "20", "--config", "-", "--request", "POST"])
         .args(["--write-out", "\n%{http_code}", "--", &url])

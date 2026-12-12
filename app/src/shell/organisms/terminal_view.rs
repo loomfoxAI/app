@@ -233,7 +233,11 @@ impl TerminalView {
                 if let Some(path) = &session_path {
                     loomfox_core::run_end::claim(path, loomfox_core::run_end::app_owner());
                 }
-                (Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}")), None)
+                // Started with no signal blocked, whichever thread this is ([`with_signals_unblocked`]).
+                //
+                // [`with_signals_unblocked`]: loomfox_core::platform::with_signals_unblocked
+                let terminal = loomfox_core::platform::with_signals_unblocked(|| Terminal::spawn(spec, GridSize::default()));
+                (terminal.map_err(|error| format!("Could not start {name}: {error}")), None)
             },
         };
         let own = (host.is_none() && terminal.is_ok()).then(|| session_path.clone()).flatten();
@@ -271,8 +275,8 @@ impl TerminalView {
             env,
             title: None,
         };
-        let terminal =
-            Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}"));
+        let terminal = loomfox_core::platform::with_signals_unblocked(|| Terminal::spawn(spec, GridSize::default()))
+            .map_err(|error| format!("Could not start {name}: {error}"));
         let mut view = Self::with_terminal(terminal, Launch::Shell, None, name, mono, cx);
         view.one_off = true;
         view

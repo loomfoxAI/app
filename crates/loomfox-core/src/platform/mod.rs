@@ -3,7 +3,7 @@
 //! Each is one function here; `unix.rs` keeps what macOS and Linux always did and `windows.rs`
 //! is the Windows side, so callers never need a `#[cfg]` of their own.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -60,6 +60,22 @@ pub fn own_group(command: &mut Command) -> &mut Command {
 /// Windows disallows breakaway.
 pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
     sys::spawn_detached(command)
+}
+
+/// A [`Command`] for `program` that starts it with no signal blocked. A program inherits the
+/// signal mask of the thread that starts it (Rust's `Command` keeps it), and the app's
+/// background threads block most signals: without this, what the app starts from them (git,
+/// `open`, an installer, the session host) would ignore SIGTERM and Ctrl-C. Every program
+/// Loomfox starts is made here.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    sys::command(program.as_ref())
+}
+
+/// Runs `start` with this thread's signals unblocked, then blocks again what was blocked: for
+/// what starts a program without a [`Command`] of ours (a terminal's PTY), so the program
+/// starts with no signal blocked, as [`command`]'s do.
+pub fn with_signals_unblocked<T>(start: impl FnOnce() -> T) -> T {
+    sys::with_signals_unblocked(start)
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);

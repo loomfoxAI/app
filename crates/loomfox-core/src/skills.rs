@@ -457,7 +457,7 @@ pub fn install_skills(home: &Path, source: &str, skill: &str, path: Option<&str>
     }
     let before = read_lock(home);
     let agents = if before.agents.is_empty() { vec!["codex".to_string()] } else { before.agents.clone() };
-    let mut command = std::process::Command::new("npx");
+    let mut command = crate::platform::command("npx");
     command.args(["-y", "skills", "add", source, "-g", "-y", "--skill", skill, "--agent"]).args(&agents);
     command.env("HOME", home).env("NO_COLOR", "1").stdin(std::process::Stdio::null());
     if let Some(path) = path {

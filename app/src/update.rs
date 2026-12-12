@@ -9,7 +9,7 @@
 
 use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 /// This binary's build id, `version+sha[.dirty]`, set by loomfox-host's `build.rs`.
@@ -148,7 +148,7 @@ fn git_log(repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
 /// process is still running after 20 s, nothing is opened (the card says Loomfox couldn't quit).
 /// Keeps the [`KEEP_ENV`] overrides, and tells the new app which build it replaced.
 pub fn relaunch(bundle: &Path) -> std::io::Result<()> {
-    let mut command = Command::new("/bin/sh");
+    let mut command = loomfox_core::platform::command("/bin/sh");
     command
         .arg("-c")
         .arg(
@@ -332,7 +332,7 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
 
 /// GETs `url` through `curl` (which macOS, Windows and Linux all have): the body, or why not.
 pub fn fetch(url: &str) -> Result<String, String> {
-    let mut command = Command::new("curl");
+    let mut command = loomfox_core::platform::command("curl");
     command
         .args(["--silent", "--show-error", "--fail", "--location", "--max-time", "15"])
         .args(["--header", "Accept: application/vnd.github+json", "--user-agent", "loomfox", "--", url])

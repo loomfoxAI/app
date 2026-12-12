@@ -747,7 +747,7 @@ pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> 
 fn is_worktree_of(folder: &Path, repo: &Path) -> bool {
     let Ok(dot_git) = repo.join(".git").real_path() else { return false };
     // Only a read: rev-parse runs no hooks, and fsmonitor is off for it.
-    let common = std::process::Command::new("git")
+    let common = crate::platform::command("git")
         .args(["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(folder)
         .output()

@@ -28,14 +28,25 @@ pub fn stale(host: &Host) -> bool {
 
 /// Whether no session `listed` by the host is mid-turn or asking you something, by its own
 /// session file: then the host can be swapped without cutting a turn short. Every session it
-/// runs counts, a tab's hand-typed agent and one with no task too.
+/// runs counts, a tab's hand-typed agent and one with no task too. One that said working or
+/// needs you but nothing since for [`STALE_AFTER`] (its row shows No update) doesn't hold the
+/// swap: it may never speak again.
+///
+/// [`STALE_AFTER`]: loomfox_core::task_state::STALE_AFTER
 pub fn quiet(listed: &[Info]) -> bool {
+    quiet_at(listed, loomfox_core::time::now_secs())
+}
+
+fn quiet_at(listed: &[Info], now: u64) -> bool {
     !listed
         .iter()
         .filter(|info| info.exited.is_none())
         .filter_map(|info| info.meta["session"].as_str())
         .filter_map(|file| loomfox_core::usage::read_session(Path::new(file), ""))
-        .any(|session| matches!(session.status.as_deref(), Some("working" | "needs_you")))
+        .any(|session| {
+            matches!(session.status.as_deref(), Some("working" | "needs_you"))
+                && now.saturating_sub(session.last) < loomfox_core::task_state::STALE_AFTER
+        })
 }
 
 /// How a host was stopped.
@@ -131,4 +142,49 @@ fn ask_to_stop(pid: u32) {
 #[cfg(not(unix))]
 fn kill(pid: u32) {
     platform::kill_group(pid);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// A running session the host lists, whose file last said `status` `ago` seconds before
+    /// [`NOW`].
+    fn listed(dir: &Path, name: &str, status: &str, ago: u64) -> Info {
+        let file = dir.join(format!("{name}.jsonl"));
+        let at = |secs: u64| loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + Duration::from_secs(secs));
+        let lines = [
+            serde_json::json!({"ts": at(NOW - 2 * 3600), "event": "start", "session": name, "agent": "claude"}),
+            serde_json::json!({"ts": at(NOW - ago), "event": "status", "status": status}),
+        ];
+        std::fs::write(&file, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+        Info {
+            id: 1,
+            pid: 1,
+            program: "claude".into(),
+            size: Default::default(),
+            exited: None,
+            meta: serde_json::json!({"session": file}),
+            input_idle_ms: None,
+            last_input_ms: None,
+        }
+    }
+
+    /// A session mid-turn or asking holds the swap while it is fresh; one that has said nothing
+    /// for STALE_AFTER (No update) doesn't, nor do idle or finished ones.
+    #[test]
+    fn a_session_with_no_update_does_not_hold_the_host_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = loomfox_core::task_state::STALE_AFTER;
+        let calm = [listed(dir.path(), "idle", "idle", 60), listed(dir.path(), "done", "ready", 60)];
+        assert!(quiet_at(&calm, NOW));
+        for status in ["working", "needs_you"] {
+            let fresh = listed(dir.path(), "fresh", status, stale - 60);
+            assert!(!quiet_at(&[calm[0].clone(), fresh], NOW), "a fresh {status} session holds the swap");
+            let silent = listed(dir.path(), "silent", status, stale);
+            assert!(quiet_at(&[calm[0].clone(), silent], NOW), "a {status} session silent for STALE_AFTER doesn't");
+        }
+    }
 }

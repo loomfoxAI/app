@@ -233,7 +233,7 @@ pub fn open(dry_run: bool) -> Result<Out> {
         let command: Vec<String> = std::iter::once("open".to_string()).chain(args).collect();
         return Ok(Out::new(shown, json!({ "command": command, "opened": false })));
     }
-    let status = std::process::Command::new("/usr/bin/open")
+    let status = loomfox_core::platform::command("/usr/bin/open")
         .args(&args)
         .status()
         .map_err(|error| Fail::from(format!("Could not run open: {error}")))?;

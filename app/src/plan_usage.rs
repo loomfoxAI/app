@@ -492,7 +492,7 @@ mod live {
     //! The real readers. Not compiled into tests or screenshot builds.
 
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -564,7 +564,7 @@ mod live {
         } else {
             "claude-code-user".into()
         };
-        let keychain = Command::new("/usr/bin/security")
+        let keychain = loomfox_core::platform::command("/usr/bin/security")
             .args(["find-generic-password", "-s", &service, "-a", &account, "-w"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -655,7 +655,7 @@ mod live {
 
     /// `initialize`, then `account/rateLimits/read`; the process is ended either way.
     fn probe(codex: &Path) -> Option<Result<Value, String>> {
-        let mut command = Command::new(codex);
+        let mut command = loomfox_core::platform::command(codex);
         if let Some(home) = &login_env().1 {
             command.env("CODEX_HOME", home);
         }
@@ -751,7 +751,7 @@ mod live {
     /// A GET through curl. The headers (with the token) go in on stdin, so they never appear
     /// in a process listing; nothing of the request or reply is logged.
     fn get(url: &str, headers: &str) -> Reply {
-        let child = Command::new("/usr/bin/curl")
+        let child = loomfox_core::platform::command("/usr/bin/curl")
             .args(["-sS", "-i", "--max-time", "10", "--proto", "=https", "-H", "@-", url])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

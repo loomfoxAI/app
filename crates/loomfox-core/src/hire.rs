@@ -10,7 +10,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -257,7 +257,7 @@ pub fn run(program: &Path, args: &[String], prompt: &str, path: &str, scratch: &
 /// [`run`], in `cwd` itself.
 fn run_in(program: &Path, args: &[String], prompt: &str, path: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
     let agent = program.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-    let mut command = Command::new(program);
+    let mut command = crate::platform::command(program);
     command
         .args(args)
         .current_dir(cwd)

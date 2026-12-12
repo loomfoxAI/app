@@ -1,6 +1,6 @@
 //! Windows.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -101,6 +101,15 @@ pub fn file_id(path: &Path) -> Option<i64> {
     Some((index ^ (u64::from(info.dwVolumeSerialNumber) << 32)) as i64)
 }
 
+/// Windows has no signal mask to inherit.
+pub fn command(program: &OsStr) -> Command {
+    Command::new(program)
+}
+
+pub fn with_signals_unblocked<T>(start: impl FnOnce() -> T) -> T {
+    start()
+}
+
 /// Its own process group, and no console window flashing up when the app starts it.
 pub fn own_group(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
@@ -142,7 +151,7 @@ pub fn process_alive(pid: u32) -> bool {
 }
 
 pub fn kill_group(pid: u32) {
-    let _ = Command::new(system_program("taskkill.exe"))
+    let _ = command(system_program("taskkill.exe").as_os_str())
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())

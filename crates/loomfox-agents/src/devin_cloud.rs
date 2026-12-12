@@ -7,7 +7,7 @@
 //! never approves anything in it.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ impl Transport for Curl {
             config.push_str("header = \"Content-Type: application/json\"\n");
             config.push_str(&format!("data-binary = \"{}\"\n", config_quote(&body.to_string())));
         }
-        let mut command = Command::new("curl");
+        let mut command = loomfox_core::platform::command("curl");
         command
             .args(["--silent", "--show-error", "--max-time", "60", "--config", "-", "--request", method])
             .args(["--write-out", "\n%{http_code}", "--", url])

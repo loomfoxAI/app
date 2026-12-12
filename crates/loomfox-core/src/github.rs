@@ -4,7 +4,6 @@
 //! gh is installed and signed in, whether the globe agreed to use that sign-in (`github = "gh"`
 //! in `globe.toml`), and the one-time code `gh auth login --web` shows.
 
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -142,7 +141,7 @@ pub const GRANT_URL: &str = "https://github.com/settings/connections/application
 
 fn gh(args: &[&str]) -> Result<String, String> {
     let gh = crate::pr::gh().ok_or("GitHub's command line (gh) isn't installed.")?;
-    let output = Command::new(gh).args(args).output().map_err(|error| format!("Couldn't run gh: {error}"))?;
+    let output = crate::platform::command(gh).args(args).output().map_err(|error| format!("Couldn't run gh: {error}"))?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if said.is_empty() { "gh failed.".into() } else { said });
@@ -197,7 +196,7 @@ pub fn consent(globe: &std::path::Path) -> Result<(), String> {
 /// Who gh is signed in to github.com as (`gh auth status`, no network); None if no one.
 pub fn status() -> Option<String> {
     let gh = crate::pr::gh()?;
-    let output = Command::new(gh).args(["auth", "status", "--hostname", "github.com"]).output().ok()?;
+    let output = crate::platform::command(gh).args(["auth", "status", "--hostname", "github.com"]).output().ok()?;
     let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     output.status.success().then(|| status_login(&text)).flatten()
 }
@@ -308,7 +307,7 @@ pub fn lookup(repo: &std::path::Path, reference: Ref) -> Result<Item, String> {
     let number = reference.number.to_string();
     let view = |kind: &str, fields: &str| -> Result<String, String> {
         let gh = crate::pr::gh().ok_or("GitHub's command line (gh) isn't installed.")?;
-        let output = Command::new(gh)
+        let output = crate::platform::command(gh)
             .current_dir(repo)
             .args([kind, "view", number.as_str(), "--json", fields])
             .output()

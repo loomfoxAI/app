@@ -752,7 +752,7 @@ mod screenshot {
                     .flatten();
                 match (session, std::env::current_exe()) {
                     (Some(session), Ok(exe)) => {
-                        let status = std::process::Command::new(exe)
+                        let status = loomfox_core::platform::command(exe)
                             .args(["hook", "--session"])
                             .arg(&session)
                             .args(args)

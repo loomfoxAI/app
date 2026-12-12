@@ -704,7 +704,7 @@ impl FilesPanel {
 }
 
 fn run_open(args: &[&std::ffi::OsStr]) {
-    if let Err(error) = std::process::Command::new("/usr/bin/open").args(args).spawn() {
+    if let Err(error) = loomfox_core::platform::command("/usr/bin/open").args(args).spawn() {
         eprintln!("loomfox: could not run open: {error}");
     }
 }

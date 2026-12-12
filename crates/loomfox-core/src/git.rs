@@ -249,7 +249,7 @@ pub const OLD_GIT_STATUS: &str = "Update git to 2.41 or later to see git status 
 fn git_version() -> Option<(u32, u32)> {
     static VERSION: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
     *VERSION.get_or_init(|| {
-        let output = Command::new("git").arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+        let output = crate::platform::command("git").arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
         parse_git_version(&String::from_utf8_lossy(&output.stdout))
     })
 }
@@ -459,7 +459,7 @@ fn user_remote() -> UserRemote {
 /// outside any repository; the last is the one git uses.
 fn user_config(key: &str) -> Vec<String> {
     let Ok(neutral) = tempfile::Builder::new().prefix("loomfox-git").tempdir() else { return Vec::new() };
-    let mut command = Command::new("git");
+    let mut command = crate::platform::command("git");
     command
         .args(["config", "--get-all", key])
         .current_dir(neutral.path())
@@ -490,7 +490,7 @@ fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
 }
 
 fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String], credentials: Credentials) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::platform::command("git");
     command.arg("--no-pager");
     if let Some(dir) = dir {
         command.arg("-C").arg(dir);
@@ -585,7 +585,7 @@ fn config_listing(dir: &Path, args: &[&str]) -> Result<String, String> {
             return Err(HOSTILE.into());
         }
     }
-    let output = Command::new("git")
+    let output = crate::platform::command("git")
         .arg("-C")
         .arg(dir)
         .args(["config", "-z"])

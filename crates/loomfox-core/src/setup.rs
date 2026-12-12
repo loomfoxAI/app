@@ -13,7 +13,7 @@
 
 use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Marks the block Loomfox adds to an rc file.
@@ -153,7 +153,7 @@ const MARK: &str = "__LOOMFOX_OUT__";
 pub fn run_login(shell: &str, script: &str, timeout: Duration) -> Option<String> {
     use std::io::Read;
     let wrapped = format!("printf '{MARK}'; {script}; printf '{MARK}'");
-    let mut command = Command::new(shell);
+    let mut command = crate::platform::command(shell);
     command.args(["-lic", &wrapped]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = crate::platform::own_group(&mut command).spawn().ok()?;
     let mut stdout = child.stdout.take()?;

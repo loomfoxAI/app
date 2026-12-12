@@ -173,7 +173,7 @@ fn exec(agent: &str, args: &[String]) -> Result<String, String> {
     use std::os::unix::process::CommandExt;
     let (real, argv, env) = command(agent, args, &path_var(), session().as_deref())?;
     // Only returns on failure.
-    let error = std::process::Command::new(&real).arg0(agent).args(argv).envs(env).exec();
+    let error = loomfox_core::platform::command(&real).arg0(agent).args(argv).envs(env).exec();
     Err(format!("could not start {}: {error}", real.display()))
 }
 
