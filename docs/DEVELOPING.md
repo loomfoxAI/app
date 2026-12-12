@@ -1075,6 +1075,8 @@ The screenshot run also understands these variables:
   page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
   and `org-answer-<n>` opens the answer box on its nth live task.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
+- `LOOMFOX_SCREENSHOT_BROWSER=1` listens for `loomfox browser` steps as the app does (point
+  `LOOMFOX_HOST_DIR` at a scratch folder), so a stub agent's steps open its Browser tab.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
 - `LOOMFOX_SCREENSHOT_CLICKS=<steps>` clicks with real mouse events, run through the window's
