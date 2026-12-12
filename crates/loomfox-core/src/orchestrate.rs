@@ -252,7 +252,7 @@ fn send_to(company: &Company, sender: &Sender, message: Message, live: Live, fre
                     Sender::Unregistered | Sender::You => sender.handle(),
                 },
                 channel: None,
-                project: sender.run().map(|run| run.project.clone()),
+                project: sender.run().map(|run| run.project.clone()).filter(|project| !project.is_empty()),
                 task: message.task.clone(),
                 mail: Some(crate::approval::HeldMail {
                     from: sender.handle(),
@@ -398,11 +398,11 @@ pub struct Done {
 /// The run's work is finished: its report is kept with the task, the task moves to Review, its
 /// memory is merged, and a `done` message goes up to whoever handed it out.
 pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live) -> Result<Done, String> {
-    let project = company.projects().into_iter().find(|project| project.id == run.project).ok_or("The run's project is gone.")?;
     let ids: Vec<String> = company.foxes().into_iter().map(|fox| fox.id).collect();
     let mut kept = None;
     let mut text = String::new();
     if let Some(key) = &run.task {
+        let project = company.projects().into_iter().find(|project| project.id == run.project).ok_or("The run's project is gone.")?;
         let task = find_task(&project, &ids, key)?;
         if let Some(report) = report {
             text = crate::read_regular(report).ok_or_else(|| format!("Can't read the report {}.", report.display()))?;

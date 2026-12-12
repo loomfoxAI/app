@@ -422,10 +422,12 @@ pub fn closed_by_you(file: &Path) -> bool {
     read_session(file, "").is_some_and(|session| session.closed)
 }
 
-/// Every session of the company's projects.
+/// Every session of the company's projects, and of runs woken in a channel's own folder (a
+/// channel with no project: project empty).
 pub fn sessions(company: &Path) -> Vec<Session> {
     let mut out = Vec::new();
-    for (project, path) in crate::subdirs(&company.join("projects")) {
+    let channels = crate::subdirs(&crate::channel::root(company)).into_iter().map(|(_, path)| (String::new(), path));
+    for (project, path) in crate::subdirs(&company.join("projects")).into_iter().chain(channels) {
         for entry in crate::list_dir(&path.join("sessions")) {
             if !entry.is_dir
                 && entry.name.ends_with(".jsonl")
@@ -667,7 +669,7 @@ pub fn month_report(company: &Path, month: &str, sessions: &[Session]) -> MonthR
         };
         run.task = session.task.clone();
         run.outcome = session.exited.then(|| session.outcome());
-        let Some(key) = &run.task else { continue };
+        let Some(key) = run.task.as_ref().filter(|_| !run.project.is_empty()) else { continue };
         let listed = tasks.entry(run.project.clone()).or_insert_with(|| {
             let project = crate::Project::open(company.join("projects").join(&run.project));
             crate::task::list(&project, &[], &|fox| fox.to_string())

@@ -1490,7 +1490,14 @@ address and title).
     progress (its `started` activity event), shown while it is in progress; "Working for 2m"
     under it is its live session's age. Your @-mention of a bot whose run is going goes to
     that run, and the box it came from says "Fern will answer at the end of the current step"
-    (nothing says more exactly when). The header says "3 bots invited · 3 sessions": the
+    (nothing says more exactly when). A bot woken in a channel works in the channel's
+    project, else in the one project its goal's tasks are in, else (none, or several) in the
+    channel's own folder (`Channel::folder`, `summon::project_for`): no repository, worktree or
+    git, its run recorded with an empty project and kept in the channel's `sessions/`, and its
+    prompt says "You're in #name's folder; no code project is linked." Bots a post couldn't
+    wake (paused, over budget, no agent…) share one Loomfox note in the thread that names them
+    ("Mira and Nadia are paused · over budget. Reed: …", `summon::answer_all`), not one note
+    each. The header says "3 bots invited · 3 sessions": the
     members, and the runs that worked here. Not built (no data): reactions, attachments and
     "joined" system lines; a question card for a session that stops on a permission prompt
     (only questions asked into the channel get one).

@@ -102,6 +102,24 @@ impl Channel {
     pub fn messages_file(&self) -> PathBuf {
         self.dir.join("messages.jsonl")
     }
+
+    /// Where a bot woken here works when no project is linked: the channel's own folder, as a
+    /// folder project with no id. It has no repository, worktree or git; its runs record no
+    /// project (an empty one) and keep their records and session files in `sessions/` here.
+    pub fn folder(&self) -> crate::Project {
+        crate::Project {
+            id: String::new(),
+            name: format!("#{}", self.name),
+            kind: crate::project::ProjectKind::Folder,
+            lead: None,
+            path: self.dir.clone(),
+            external: None,
+            hidden: true,
+            removed: false,
+            icon: None,
+            editor: None,
+        }
+    }
 }
 
 /// One post in a channel.
