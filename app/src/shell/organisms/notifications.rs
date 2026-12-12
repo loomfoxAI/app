@@ -30,16 +30,6 @@ impl Shell {
         self.projects.state.muted.contains(&path.to_string_lossy().to_string())
     }
 
-    /// Mute Notifications / Unmute Notifications on a worktree's row.
-    pub(in crate::shell) fn toggle_mute(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let key = path.to_string_lossy().to_string();
-        if !self.projects.state.muted.remove(&key) {
-            self.projects.state.muted.insert(key);
-        }
-        self.projects.state.save();
-        cx.notify();
-    }
-
     /// Whether tab `id` is the one on screen: Code showing, the window in front, and the tab
     /// active in the selected worktree. Orca asks this of the worktree; Loomfox of the tab.
     pub(in crate::shell) fn looked_at(&self, id: EntityId, cx: &App) -> bool {

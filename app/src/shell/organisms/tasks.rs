@@ -9,7 +9,6 @@ use loomfox_core::project::{self, NewProject, ProjectKind, Source};
 use loomfox_core::task::{self, NewTask, TaskError, TaskStatus};
 
 use crate::shell::Shell;
-use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::tokens::brand;
 use crate::data::{self, CompanyView, TaskRow, WorktreeRow};
 use crate::tabs::Tab;
@@ -22,7 +21,6 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::TextInput;
 
 use crate::ui::label::Label;
-use crate::ui::popover::{Align, Side};
 use crate::ui::textarea::Textarea;
 
 /// The statuses a task can be moved to from its header (Done and Discarded come from Merge and
@@ -115,18 +113,6 @@ pub(in crate::shell) struct DiscardForm {
     pub error: Option<String>,
 }
 
-/// Someone a task can go to: a worker id (None for You), name, portrait, and why not, if not.
-type Assignee = (Option<String>, String, Option<PathBuf>, Option<&'static str>);
-
-/// Handing a task with a live agent session to someone else: the confirm.
-pub(in crate::shell) struct AssignConfirm {
-    pub path: PathBuf,
-    /// A worker id, or None for You.
-    pub to: Option<String>,
-    pub name: String,
-    pub task: String,
-}
-
 pub(in crate::shell) struct TaskUi {
     pub new_task: NewTaskForm,
     pub new_project: NewProjectForm,
@@ -143,9 +129,6 @@ pub(in crate::shell) struct TaskUi {
     pub error: Option<String>,
     /// "Copied" after Copy branch.
     pub copied: bool,
-    /// The task row (by folder) whose Assign menu is open.
-    pub assign_menu: Option<PathBuf>,
-    pub assign_confirm: Option<AssignConfirm>,
     /// Each task's pull request (by folder) as `gh` last reported it.
     pub prs: std::collections::HashMap<PathBuf, loomfox_core::pr::Pr>,
     /// The task (by folder) whose pull request is being opened.
@@ -216,8 +199,6 @@ impl TaskUi {
             jobs_wanted: Default::default(),
             error: None,
             copied: false,
-            assign_menu: None,
-            assign_confirm: None,
             prs: std::collections::HashMap::new(),
             pr_busy: None,
         }
@@ -238,147 +219,6 @@ pub(in crate::shell) fn error_box(error: String, theme: &Theme) -> Div {
 impl Shell {
     pub(in crate::shell) fn company_view(&self) -> Option<&CompanyView> {
         self.current_company()
-    }
-
-    /// A bot card's ⋯ (`trigger`): Assign to You or a bot, and Mute Notifications.
-    pub(in crate::shell) fn assign_menu(
-        &self,
-        ix: usize,
-        row: &WorktreeRow,
-        trigger: AnyElement,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.tasks.assign_menu.as_ref() == Some(&row.path);
-        let mut menu = DropdownMenu::new(("task-menu", ix), open)
-            .side(Side::Bottom)
-            .align(Align::End)
-            .width(px(240.0))
-            .trigger(trigger)
-            .on_open_change(cx.listener({
-                let path = row.path.clone();
-                move |this, open: &bool, _, cx| {
-                    this.tasks.assign_menu = open.then(|| path.clone());
-                    cx.notify();
-                }
-            }))
-            .label("Assign to");
-        let Some(company) = self.company_view() else { return menu.into_any_element() };
-        let mut people: Vec<Assignee> = vec![(None, "You".into(), None, None)];
-        people.extend(
-            company
-                .profiles
-                .iter()
-                .map(|fox| (Some(fox.id.clone()), fox.name.clone(), fox.portrait.clone(), fox.blocked)),
-        );
-        for (to, name, portrait, blocked) in people {
-            let current = row.fox == to;
-            let badge = match &to {
-                Some(_) => fox_badge(&name, portrait.as_ref(), 16.0),
-                None => you_avatar(16.0, theme),
-            };
-            let path = row.path.clone();
-            let label = name.clone();
-            // The reason it can't take tasks, in the row itself.
-            let shown = match blocked {
-                Some(reason) => format!("{name} · {reason}"),
-                None => name,
-            };
-            let item = MenuItem::new(shown).icon(badge).checked(current).disabled(blocked.is_some());
-            menu = menu.item(item.on_select(cx.listener(move |this, _, window, cx| {
-                this.tasks.assign_menu = None;
-                this.assign_task(path.clone(), to.clone(), label.clone(), window, cx);
-            })));
-        }
-        let path = row.path.clone();
-        let muted = self.is_muted(&path);
-        let mut menu = menu.separator().item(
-            MenuItem::new(if muted { "Unmute Notifications" } else { "Mute Notifications" }).on_select(cx.listener({
-                let path = path.clone();
-                move |this, _, _, cx| {
-                    this.tasks.assign_menu = None;
-                    this.toggle_mute(&path, cx);
-                }
-            })),
-        );
-        // Let the worktree go from its own row: the discard dialog removes its folder and its
-        // branch, and asks again when there are changes or commits to lose.
-        if row.task.as_ref().is_some_and(|task| !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded)) {
-            menu = menu.separator().item(MenuItem::new("Discard task…").destructive(true).on_select(cx.listener(
-                move |this, _, _, cx| {
-                    this.tasks.assign_menu = None;
-                    this.open_discard(path.clone(), cx);
-                },
-            )));
-        }
-        menu.into_any_element()
-    }
-
-    /// Assigns the task at `path` to `to` (None: You). A started task with a live agent asks
-    /// first; its session is never stopped here.
-    pub(in crate::shell) fn assign_task(
-        &mut self,
-        path: PathBuf,
-        to: Option<String>,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == path)) else {
-            return;
-        };
-        if row.fox == to {
-            cx.notify();
-            return;
-        }
-        let task = row.task.as_ref().map(|task| task.title.clone()).unwrap_or_default();
-        if row.exists && self.worktree_agent(&path, cx).is_some() {
-            self.tasks.assign_confirm = Some(AssignConfirm { path, to, name, task });
-            cx.notify();
-            return;
-        }
-        self.task_action(path, window, cx, move |project, item| task::assign(project, item, to.as_deref()));
-    }
-
-    pub(in crate::shell) fn assign_confirm_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let confirm = self.tasks.assign_confirm.as_ref();
-        let name = confirm.map(|confirm| confirm.name.clone()).unwrap_or_default();
-        let task = confirm.map(|confirm| confirm.task.clone()).unwrap_or_default();
-        let who = if confirm.is_some_and(|confirm| confirm.to.is_none()) { "You".to_string() } else { name.clone() };
-        let body = div().text_sm().text_color(theme.muted_foreground).child(format!(
-            "{who} will take over \u{201c}{task}\u{201d}. The current session keeps running until you stop it."
-        ));
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("assign-footer-", &bounds))
-            .child(Button::new("assign-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.tasks.assign_confirm = None;
-                    cx.notify();
-                },
-            )))
-            .child(Button::new("assign-confirm", format!("Assign to {who}")).on_click(cx.listener(
-                |this, _, window, cx| {
-                    let Some(confirm) = this.tasks.assign_confirm.take() else { return };
-                    let to = confirm.to;
-                    this.task_action(confirm.path, window, cx, move |project, item| {
-                        task::assign(project, item, to.as_deref())
-                    });
-                },
-            )));
-        Dialog::new("assign-confirm", confirm.is_some())
-            .width(px(460.0))
-            .title(format!("Hand this task to {who}?"))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.tasks.assign_confirm = None;
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            .footer(footer)
-            .into_any_element()
     }
 
     /// An agent's display name from its catalog id.

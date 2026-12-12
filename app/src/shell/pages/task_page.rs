@@ -2003,12 +2003,28 @@ impl Shell {
                 false,
             ));
         let live = company.home.runs.iter().filter(|run| run.running(now)).map(|run| run.file.clone()).collect::<Vec<_>>();
-        let count = runs.len();
+        // The task's sessions: every one but those you closed (closing one only unlinks it). Each
+        // says its own state, from any bot or you; what they cost above counts them all.
+        let linked: Vec<&Run> = runs.iter().filter(|run| loomfox_core::task_state::linked(&run.session)).collect();
+        let count = linked.len();
         let task_title = data.task.title.clone();
-        let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
+        let run_rows = linked.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");
-            let (glyph, word) = if running { (Glyph::Working, Glyph::Working.word().to_string()) } else { run_outcome(session) };
+            let open = company.home.sessions.iter().find(|open| open.session.file == session.file);
+            let (glyph, word) = match open {
+                Some(open) => (Glyph::of(&open.state), open.state.face(now).label),
+                None if running => (Glyph::Working, Glyph::Working.word().to_string()),
+                None => run_outcome(session),
+            };
+            let who = session.fox.as_deref().unwrap_or(GOD);
+            let who_face = if who == GOD {
+                self.user_avatar(18.0, theme)
+            } else {
+                let fox = company.profile(who);
+                let name = fox.map(|fox| fox.name.clone()).unwrap_or_else(|| who.to_string());
+                crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 18.0)
+            };
             let status = glyph_badge(glyph, word, format!("tp-run-{n}"), theme, cx);
             let cost = run.usd.map(dollars).unwrap_or_else(|| "—".into());
             let length = if running { now.saturating_sub(session.started) } else { session.last.saturating_sub(session.started) };
@@ -2033,6 +2049,7 @@ impl Shell {
                         this.open_run_on_bot_page(&fox, file.clone(), cx);
                     }))
                 })
+                .child(who_face)
                 .child(div().w(px(RUN_NO_W)).flex_none().text_xs().font_family(mono.clone()).child(format!("Run {}", n + 1)))
                 .child(
                     div()
@@ -2154,9 +2171,12 @@ impl Shell {
             .child(strip)
             .child(
                 section_card(theme)
-                    .child(card_head("Runs", Some(runs.len().to_string()), mono, theme).when(!runs.is_empty(), |this| this.border_b_1()))
+                    .child(card_head("Runs", Some(count.to_string()), mono, theme).when(count > 0, |this| this.border_b_1()))
                     .children(run_rows)
-                    .when(runs.is_empty(), |this| this.child(div().px(px(14.0)).py_3().child(quiet("No runs yet.", theme)))),
+                    .when(count == 0, |this| {
+                        let empty = if runs.is_empty() { "No runs yet." } else { "No sessions on it." };
+                        this.child(div().px(px(14.0)).py_3().child(quiet(empty, theme)))
+                    }),
             )
             .child(
                 section_card(theme)

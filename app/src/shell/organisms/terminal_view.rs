@@ -460,11 +460,6 @@ impl TerminalView {
         self.host_id
     }
 
-    /// Whether it has a terminal: false when its program couldn't be started or shown.
-    pub fn has_terminal(&self) -> bool {
-        self.terminal.is_some()
-    }
-
     /// Which host runs this tab's program and its id there: (host pid, session id).
     pub fn host_key(&self) -> Option<(u32, u64)> {
         Some((self.host.as_ref()?.host_pid, self.host_id?))

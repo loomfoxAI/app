@@ -1250,15 +1250,6 @@ impl Shell {
         company.home.runs.iter().find(|run| &run.project == project && run.task_key.as_deref() == Some(task.key.as_str()))
     }
 
-    /// The agent shown in a worktree's sidebar line: its first agent tab's, else the shell.
-    fn worktree_agent(&self, path: &Path, cx: &App) -> Option<(String, String)> {
-        self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs()).filter_map(OpenTab::terminal).find_map(|tab| {
-            match tab.read(cx).launch() {
-                Launch::Agent(agent) => Some((agent.id.clone(), agent.name.clone())),
-                Launch::Shell => None,
-            }
-        })
-    }
 }
 
 // Screenshot check hooks.
@@ -1679,8 +1670,8 @@ impl Shell {
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_undo={:?} org_drag={:?} np_source={:?} np_trust={} assign_menu={} \
-             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={}",
+             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_undo={:?} org_drag={:?} np_source={:?} np_trust={} \
+             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1769,14 +1760,12 @@ impl Shell {
             self.co.org_drag,
             self.tasks.new_project.source,
             self.tasks.new_project.trust_hooks,
-            self.tasks.assign_menu.is_some(),
             data::active_account(),
             self.globe_menu.open,
             (&self.globe_settings.renaming, &self.globe_settings.trash, self.globes.len()),
             self.company_search.open.then(|| (self.company_search.highlight, self.company_search.input.read(cx).text().to_string())).map_or("closed".to_string(), |(row, query)| format!("{row}:{query:?}")),
             self.company_find_state(cx),
             self.new_globe.as_ref().map(|new| new.step),
-            self.tasks.assign_confirm.is_some(),
             self.onboarding.detail,
             self.user_label(),
             self.you_row_label(),

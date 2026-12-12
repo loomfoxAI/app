@@ -1,13 +1,14 @@
 //! Code mode's left panel: "Projects" (its view menu), the bell and Add project, the company's
-//! row, its project groups, each project with its state counts, and an open project's worktrees:
-//! you on main, then one card per bot worktree (its face, role, tabs, branch and a chip per tab)
-//! or, in the Task list layout, one row per worktree; "New worktree" last. The bell swaps the list
-//! for Activity (see `activity.rs`).
+//! row, its project groups, each project with its sessions' state counts, and an open project's
+//! sessions: you on main, then one row per open session (each agent's and each terminal's tab,
+//! whoever runs it and in whichever folder), "New worktree" last. Tasks are Companies mode's:
+//! nothing here reads or shows one. The bell swaps the list for Activity (see `activity.rs`).
 
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, App, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, rgb};
 use loomfox_agents::SessionStatus;
+use loomfox_core::task_state::TaskState;
 
 use crate::data::{CompanyView, WorktreeRow};
 use crate::panes::PaneId;
@@ -21,7 +22,7 @@ use crate::shell::{SIDEBAR, Shell};
 use crate::tokens::brand;
 use crate::tokens::icons::{
     BELL, CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRONS_UP_DOWN, ELLIPSIS, EYE, EYE_OFF, FOLDER_OPEN,
-    FOLDER_PLUS, GITHUB, IMAGE, LAYERS, LIST, PENCIL, PLUS, ROWS_2, SETTINGS, ARCHIVE, TRASH_2, ARROW_RIGHT, icon,
+    FOLDER_PLUS, GITHUB, IMAGE, LAYERS, PENCIL, PLUS, SETTINGS, TRASH_2, ARROW_RIGHT, icon,
 };
 use crate::tokens::theme::Theme;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
@@ -57,22 +58,101 @@ fn count_grey() -> Hsla {
 fn chip_bg() -> Hsla {
     rgb(0x1d1d20).into()
 }
-fn strip_bg() -> Hsla {
-    rgb(0x0e0e10).into()
-}
-
-/// A tab of a worktree, as its chip shows it.
-pub(in crate::shell) struct TabChip {
+/// An open session (a terminal tab: an agent's or a plain shell's), as its row shows it.
+pub(in crate::shell) struct SessionRow {
+    /// The folder it runs in: its tab set's.
+    pub path: PathBuf,
     pub pane: PaneId,
     pub ix: usize,
-    pub status: SessionStatus,
-    /// The agent's catalog id and name; None for a shell.
+    /// The bot running it; None for you.
+    pub fox: Option<String>,
+    /// The agent's catalog id and name; None for a terminal.
     pub agent: Option<(String, String)>,
-    /// Its program runs (not exited, not failed to start): what "N tabs" counts.
-    pub live: bool,
-    /// Its shape: its session's task state where Home lists it (the one derivation every
-    /// surface shows), else what the tab itself says.
+    /// Its own state: shape and words ("Needs you: Allow Bash?", "Failed: exit 2").
     pub glyph: Glyph,
+    pub words: String,
+    /// When its tab opened: rows keep that order.
+    pub opened: u64,
+}
+
+/// What an open session says of itself, on its row and its tab: how its program ended once it
+/// has (with its tab still open), its bot paused, else its own state from its session file (an
+/// agent's, [`loomfox_core::task_state::for_session`]), else what its program reports. Never its
+/// task's status.
+pub(in crate::shell) fn session_face(
+    state: Option<&TaskState>,
+    status: SessionStatus,
+    exit: Option<Option<i32>>,
+    failed_code: Option<i32>,
+    question: Option<&str>,
+    paused: bool,
+    now: u64,
+) -> (Glyph, String) {
+    match exit {
+        Some(Some(0)) => return (Glyph::Done, Glyph::Done.word().into()),
+        Some(Some(code)) => return (Glyph::Failed, format!("Failed: exit {code}")),
+        Some(None) => return (Glyph::Interrupted, Glyph::Interrupted.word().into()),
+        None => {},
+    }
+    if paused {
+        return (Glyph::Paused, Glyph::Paused.word().into());
+    }
+    if let Some(state) = state {
+        return (Glyph::of(state), state.face(now).label);
+    }
+    match status {
+        SessionStatus::Working => (Glyph::Working, Glyph::Working.word().into()),
+        SessionStatus::NeedsYou => match question.filter(|question| !question.is_empty()) {
+            Some(question) => (Glyph::NeedsYou, format!("Needs you: {question}")),
+            None => (Glyph::NeedsYou, Glyph::NeedsYou.word().into()),
+        },
+        SessionStatus::Failed => match failed_code {
+            Some(code) => (Glyph::Failed, format!("Failed: exit {code}")),
+            None => (Glyph::Failed, Glyph::Failed.word().into()),
+        },
+        SessionStatus::Ready => (Glyph::Done, Glyph::Done.word().into()),
+        SessionStatus::Idle => (Glyph::Idle, Glyph::Idle.word().into()),
+    }
+}
+
+/// The tabs of `layout` that are sessions (`is_session`), pane by pane in reading order.
+pub(in crate::shell) fn sessions_in<T>(layout: &crate::panes::Layout<T>, is_session: impl Fn(&T) -> bool) -> Vec<(PaneId, usize)> {
+    let mut out = Vec::new();
+    for pane in layout.order() {
+        let Some(tabs) = layout.pane(pane) else { continue };
+        out.extend(tabs.tabs.iter().enumerate().filter(|(_, tab)| is_session(tab)).map(|(ix, _)| (pane, ix)));
+    }
+    out
+}
+
+/// What an open project lists, in order: you on main (when it has a checkout), one row per
+/// open session, then New worktree (for a git project).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum NestItem {
+    You,
+    Session(usize),
+    NewWorktree,
+}
+
+pub(in crate::shell) fn nest_items(has_main: bool, sessions: usize, git: bool) -> Vec<NestItem> {
+    let mut out: Vec<NestItem> = has_main.then_some(NestItem::You).into_iter().collect();
+    out.extend((0..sessions).map(NestItem::Session));
+    out.extend(git.then_some(NestItem::NewWorktree));
+    out
+}
+
+/// Where a session runs, as its row says it quietly: the folder's branch, else its name.
+pub(in crate::shell) fn session_place(path: &Path, branch: Option<&str>) -> String {
+    branch
+        .map(str::to_string)
+        .or_else(|| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// Whether folder `path` belongs to a project at `project` (its folder) with checkout `repo`:
+/// the checkout itself, or anything under the project's folder (its worktrees).
+pub(in crate::shell) fn in_project(path: &Path, project: &Path, repo: Option<&Path>) -> bool {
+    repo.is_some_and(|repo| path.starts_with(repo)) || path.starts_with(project)
 }
 
 /// The order state counts read in: what needs you first, what is quiet last.
@@ -98,15 +178,6 @@ pub(in crate::shell) fn roll_up(glyphs: impl IntoIterator<Item = Glyph>) -> Vec<
     }
     out.sort_by_key(|(glyph, _)| roll_rank(*glyph));
     out
-}
-
-/// "1 tab", "3 tabs"; nothing for none.
-pub(in crate::shell) fn tab_count(n: usize) -> Option<String> {
-    match n {
-        0 => None,
-        1 => Some("1 tab".into()),
-        n => Some(format!("{n} tabs")),
-    }
 }
 
 /// "1 project", "8 projects".
@@ -212,68 +283,43 @@ fn same_session(a: &Path, b: &Path) -> bool {
 }
 
 impl Shell {
-    /// Worktree `path`'s terminal tabs, pane by pane, with their status and agent.
-    pub(in crate::shell) fn worktree_tabs(&self, path: &Path, cx: &App) -> Vec<TabChip> {
-        let Some(layout) = self.tab_sets.get(path) else { return Vec::new() };
+    /// Project `ix`'s open sessions: every terminal tab in a folder of the project, in the order
+    /// they opened, each with who runs it and its own state.
+    pub(in crate::shell) fn session_rows(&self, ix: usize, cx: &App) -> Vec<SessionRow> {
+        let Some(company) = self.current_company() else { return Vec::new() };
+        let Some(project) = company.projects.get(ix) else { return Vec::new() };
+        let now = loomfox_core::time::now_secs();
         let mut out = Vec::new();
-        for pane in layout.order() {
-            let Some(tabs) = layout.pane(pane) else { continue };
-            for (ix, tab) in tabs.tabs.iter().enumerate() {
+        for (path, layout) in &self.tab_sets {
+            if !in_project(path, &project.path, project.repo.as_deref()) {
+                continue;
+            }
+            for (pane, ix) in sessions_in(layout, |tab| tab.terminal().is_some()) {
+                let tab = &layout.panes[&pane].tabs[ix];
                 let Some(view) = tab.terminal() else { continue };
                 let view = view.read(cx);
                 let agent = match view.launch() {
                     Launch::Agent(spec) => Some((spec.id.clone(), spec.name.clone())),
                     Launch::Shell => view.front_agent().map(|spec| (spec.id.clone(), spec.name.clone())),
                 };
-                let live = view.exit().is_none() && view.has_terminal();
-                let status = view.status();
-                let derived = view.session_path().and_then(|file| {
-                    self.companies.iter().flat_map(|company| company.home.runs.iter()).find(|run| same_session(&run.file, file)).map(|run| Glyph::of(&run.state))
-                });
-                let glyph = derived.unwrap_or_else(|| Glyph::of_status(status));
-                out.push(TabChip { pane, ix, status, agent, live, glyph });
+                // An agent's own session file says where it stands; a terminal's program does.
+                let state = matches!(view.launch(), Launch::Agent(_))
+                    .then(|| view.session_path())
+                    .flatten()
+                    .and_then(|file| company.home.sessions.iter().find(|open| same_session(&open.session.file, file)))
+                    .map(|open| &open.state);
+                let paused = tab
+                    .fox
+                    .as_deref()
+                    .and_then(|fox| company.profile(fox))
+                    .is_some_and(|fox| fox.paused_reason.is_some() || crate::shell::templates::companies::over_budget(fox));
+                let (glyph, words) =
+                    session_face(state, view.status(), view.exit(), view.failed_exit_code(), view.status_detail(), paused, now);
+                out.push(SessionRow { path: path.clone(), pane, ix, fox: tab.fox.clone(), agent, glyph, words, opened: view.opened() });
             }
         }
+        out.sort_by(|a, b| (a.opened, &a.path, a.pane, a.ix).cmp(&(b.opened, &b.path, b.pane, b.ix)));
         out
-    }
-
-    /// A worktree's shapes: one per tab, else its task's state (a worktree of no task and no
-    /// tab has none).
-    fn worktree_glyphs(&self, row: &WorktreeRow, cx: &App) -> Vec<Glyph> {
-        let tabs = self.worktree_tabs(&row.path, cx);
-        if !tabs.is_empty() {
-            return tabs
-                .iter()
-                .filter(|tab| tab.agent.is_some() || tab.status != SessionStatus::Idle)
-                .map(|tab| tab.glyph)
-                .collect();
-        }
-        self.task_glyph(row).into_iter().collect()
-    }
-
-    /// Where row's task stands, as its shape.
-    fn task_glyph(&self, row: &WorktreeRow) -> Option<Glyph> {
-        let now = loomfox_core::time::now_secs();
-        self.task_run(&row.path)
-            .map(|run| Glyph::of(&run.state))
-            .or_else(|| row.task.as_ref().map(|task| Glyph::of(&loomfox_core::task_state::derive(task.status, &[], 0, now))))
-    }
-
-    /// The rows listed under project `ix`: main first, then its worktrees (archived ones only
-    /// when View › Show archived worktrees is on).
-    fn left_rows<'a>(&self, company: &'a CompanyView, ix: usize) -> Vec<&'a WorktreeRow> {
-        let ui = self.company_ui();
-        let archived_on = ui.show_archived_all || company.projects.get(ix).is_some_and(|p| ui.show_archived.contains(&p.id));
-        let archived = |row: &WorktreeRow| row.task.as_ref().is_some_and(|task| task.archived);
-        let mut rows: Vec<&WorktreeRow> = company
-            .rows
-            .iter()
-            .filter(|row| row.project == ix && (if archived(row) { archived_on } else { row.exists || row.task.is_none() }))
-            .filter(|row| !row.task.as_ref().is_some_and(|task| task.legacy && ui.view.hide_legacy))
-            .collect();
-        let main = |row: &&WorktreeRow| row.task.is_none() && row.fox.is_none();
-        rows.sort_by_key(|row| (!main(row), archived(row)));
-        rows
     }
 
     /// Whether project `ix` shows its worktrees: opened by hand, or holding the selected
@@ -285,10 +331,8 @@ impl Shell {
         if ui.open_projects.contains(&project.id) {
             return true;
         }
-        let holds_selected = self
-            .selected
-            .as_ref()
-            .is_some_and(|path| company.rows.iter().any(|row| row.project == ix && &row.path == path));
+        let holds_selected =
+            self.selected.as_ref().is_some_and(|path| in_project(path, &project.path, project.repo.as_deref()));
         holds_selected && !ui.collapsed_projects.contains(&project.id)
     }
 
@@ -415,7 +459,6 @@ impl Shell {
         list.push(self.command_dialog(theme, cx));
         list.push(self.command_confirm_dialog(theme, cx));
         list.push(self.remove_project_dialog(theme, cx));
-        list.push(self.assign_confirm_dialog(theme, cx));
         div()
             .flex_none()
             .w(px(SIDEBAR))
@@ -474,11 +517,9 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The view menu: the layout, Collapse all projects, Show hidden projects, Show archived
-    /// worktrees.
+    /// The view menu: Collapse all projects, Show hidden projects.
     fn view_menu(&self, trigger: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let ui = self.company_ui();
-        let list = ui.notify;
         DropdownMenu::new("view-options", self.projects.options_open)
             .side(Side::Bottom)
             .align(Align::Start)
@@ -488,21 +529,11 @@ impl Shell {
                 this.projects.options_open = *open;
                 cx.notify();
             }))
-            .item(MenuItem::new("Worktree cards").icon_svg(ROWS_2).checked(!list).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = false, cx)),
-            ))
-            .item(MenuItem::new("Task list").icon_svg(LIST).checked(list).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = true, cx)),
-            ))
-            .separator()
             .item(MenuItem::new("Collapse all projects").icon_svg(CHEVRONS_UP_DOWN).on_select(
                 cx.listener(|this, _, _, cx| this.collapse_left_projects(None, cx)),
             ))
             .item(MenuItem::new("Show hidden projects").icon_svg(EYE).checked(ui.show_hidden).on_select(
                 cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.show_hidden = !ui.show_hidden, cx)),
-            ))
-            .item(MenuItem::new("Show archived worktrees").icon_svg(ARCHIVE).checked(ui.show_archived_all).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.show_archived_all = !ui.show_archived_all, cx)),
             ))
             .into_any_element()
     }
@@ -574,8 +605,7 @@ impl Shell {
     }
 
     fn project_roll(&self, ix: usize, cx: &App) -> Vec<(Glyph, usize)> {
-        let Some(company) = self.current_company() else { return Vec::new() };
-        roll_up(self.left_rows(company, ix).into_iter().flat_map(|row| self.worktree_glyphs(row, cx)))
+        roll_up(self.session_rows(ix, cx).into_iter().map(|row| row.glyph))
     }
 
     /// A group's row: its fold, name and count; folded, its projects' state counts; on hover
@@ -955,42 +985,41 @@ impl Shell {
             .into_any_element()
     }
 
-    /// An open project's worktrees, on a line down from its row: you on main, then each
-    /// worktree as a card (or a task row), then New worktree.
+    /// An open project's sessions, on a line down from its row: you on main, then one row per
+    /// open session, then New worktree.
     fn project_nest(&self, company: &CompanyView, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let list_layout = self.company_ui().notify;
-        let mut items: Vec<AnyElement> = Vec::new();
-        for (k, row) in self.left_rows(company, ix).into_iter().enumerate() {
-            let main = row.task.is_none() && row.fox.is_none();
-            items.push(if main {
-                self.you_row(ix, row, theme, cx)
-            } else if list_layout {
-                self.task_list_row(ix, k, row, theme, cx)
-            } else {
-                self.bot_card(ix, k, row, theme, cx)
-            });
-        }
-        if company.projects.get(ix).is_some_and(|project| project.repo.is_some()) {
-            items.push(row_probe(
-                format!("left-new-worktree-{ix}"),
-                div()
-                    .id(("left-new-worktree", ix))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .pl(px(10.0))
-                    .pr(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(hover_bg()).text_color(theme.foreground))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_new_task(ix, window, cx)))
-                    .child(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground))
-                    .child("New worktree"),
-            ).into_any_element());
-        }
+        let main = company.rows.iter().find(|row| row.project == ix && row.kind == loomfox_core::WorktreeKind::Main);
+        let sessions = self.session_rows(ix, cx);
+        let git = company.projects.get(ix).is_some_and(|project| project.repo.is_some());
+        let items: Vec<AnyElement> = nest_items(main.is_some(), sessions.len(), git)
+            .into_iter()
+            .filter_map(|item| match item {
+                NestItem::You => main.map(|row| self.you_row(ix, row, theme, cx)),
+                NestItem::Session(n) => Some(self.session_row(ix, n, &sessions[n], theme, cx)),
+                NestItem::NewWorktree => Some(
+                    row_probe(
+                        format!("left-new-worktree-{ix}"),
+                        div()
+                            .id(("left-new-worktree", ix))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .pl(px(10.0))
+                            .pr(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .text_size(px(12.5))
+                            .text_color(theme.muted_foreground)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(hover_bg()).text_color(theme.foreground))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_new_task(ix, window, cx)))
+                            .child(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground))
+                            .child("New worktree"),
+                    )
+                    .into_any_element(),
+                ),
+            })
+            .collect();
         div()
             .min_w_0()
             .flex()
@@ -1014,7 +1043,7 @@ impl Shell {
         }
     }
 
-    /// You on the project's main checkout: "You", and its branch and what runs there.
+    /// You on the project's main checkout: "You" and its branch.
     fn you_row(&self, ix: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let path = row.path.clone();
         let selected = self.selected.as_ref() == Some(&path);
@@ -1024,8 +1053,6 @@ impl Shell {
             Some(sha) => format!("detached at {sha}"),
             None => self.git.get(&path).and_then(|status| status.branch.clone()).unwrap_or_else(|| row.label.clone()),
         };
-        let agent = self.worktree_tabs(&path, cx).into_iter().find_map(|tab| tab.agent.map(|(_, name)| name));
-        let what = agent.unwrap_or_else(|| "shell".into());
         row_probe(
             format!("row-you-{ix}"),
             div()
@@ -1043,249 +1070,88 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.open_left(path.clone(), None, window, cx)))
                 .child(self.user_avatar(20.0, theme))
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("You"))
-                .child(div().ml_auto().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("{branch} · {what}"))),
+                .child(div().ml_auto().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(branch)),
         )
         .into_any_element()
     }
 
-    /// Who works in a worktree: its bot's face and name, or yours.
-    fn worker_face(&self, company: &CompanyView, row: &WorktreeRow, size: f32, theme: &Theme) -> (AnyElement, String, Option<String>) {
-        match &row.fox {
+    /// Who runs a session: its bot's face and name, or yours.
+    fn who(&self, company: &CompanyView, fox: Option<&str>, size: f32, theme: &Theme) -> (AnyElement, String) {
+        match fox {
             Some(fox) => {
                 let profile = company.profile(fox);
                 let name = company.fox_name(fox);
-                (fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), size), name, profile.and_then(|p| p.role.clone()))
+                (fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), size), name)
             },
-            None => (self.user_avatar(size, theme), "You".into(), None),
+            None => (self.user_avatar(size, theme), "You".into()),
         }
     }
 
-    /// A worktree as a card: its bot (face, name, role, tabs), its branch, and a chip per tab
-    /// (its state and agent; a click opens that tab); with no tab, its task's state.
-    fn bot_card(&self, ix: usize, k: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// An open session's row: who runs it, its agent (or Terminal), its own state and the
+    /// folder it runs in; a click brings its tab up.
+    fn session_row(&self, ix: usize, n: usize, row: &SessionRow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
-        let path = row.path.clone();
-        let selected = self.selected.as_ref() == Some(&path);
-        let (face, name, role) = self.worker_face(company, row, 20.0, theme);
-        let branch = self.git.get(&path).and_then(|status| status.branch.clone()).unwrap_or_else(|| row.label.clone());
-        let tabs = self.worktree_tabs(&path, cx);
-        let id = ix * 1000 + k;
-        let hover = format!("card-hover-{id}");
-        let menu_open = self.tasks.assign_menu.as_ref() == Some(&path);
-        // A task's card: ⋯ on hover for Assign to and Mute.
-        let menu = row.task.as_ref().map(|task| {
-            let trigger = probed(format!("task-menu-{}", task.key), row_button(("card-menu-trigger", id), ELLIPSIS, &hover, menu_open));
-            div()
-                .id(("card-menu-wrap", id))
-                .absolute()
-                .top(px(6.0))
-                .right(px(6.0))
-                .when(!menu_open, |this| this.invisible().group_hover(SharedString::from(hover.clone()), |s| s.visible()))
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(self.assign_menu(id, row, trigger.into_any_element(), theme, cx))
-        });
-        let first = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .min_w_0()
-            .child(face)
-            // The name keeps its full text, or at least six letters: the role gives way first.
-            .child(
-                div()
-                    .map(|this| if short_name(&name) { this.flex_none() } else { this.flex_shrink(1.0).min_w(px(NAME_MIN)).truncate() })
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(brand::cream())
-                    .child(name),
-            )
-            .children(role.map(|role| {
-                div().flex_shrink(GIVES_WAY).min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(role)
-            }))
-            .child(div().flex_1())
-            .children(tab_count(tabs.iter().filter(|tab| tab.live).count()).map(|n| {
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .when(row.task.is_some(), |this| this.group_hover(SharedString::from(hover.clone()), |s| s.invisible()))
-                    .when(menu_open, |this| this.invisible())
-                    .child(n)
-            }));
-        let second = div()
-            .pl(px(28.0))
-            .truncate()
-            .font_family(self.mono.clone())
-            .text_size(px(11.5))
-            .text_color(theme.foreground)
-            .child(branch);
-        let third: AnyElement = if tabs.is_empty() {
-            let glyph = self.task_glyph(row);
-            let (title, age) = match &row.task {
-                Some(task) => (
-                    task.title.clone(),
-                    loomfox_core::time::parse_rfc3339(&task.updated)
-                        .map(|at| crate::activity::ago(at as i64, crate::activity::now()))
-                        .unwrap_or_default(),
-                ),
-                None => (String::new(), String::new()),
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .pl(px(28.0))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .children(glyph.map(|glyph| {
-                    probed(format!("card-mark-{ix}-{k}-{}", glyph.name()), crate::shell::glyph_mark(glyph, 13.0, format!("card-{id}"), theme, cx))
-                }))
-                .child(div().min_w_0().truncate().child(title))
-                .child(div().ml_auto().flex_none().text_xs().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(age))
-                .into_any_element()
-        } else {
-            let chips = tabs.into_iter().enumerate().map(|(n, tab)| {
-                let glyph = tab.glyph;
-                let path = path.clone();
-                let at = (tab.pane, tab.ix);
-                probed(
-                    format!("chip-{ix}-{k}-{n}-{}", glyph.name()),
-                    div()
-                        .id(("left-chip", id * 100 + n))
-                        .flex()
-                        .items_center()
-                        .gap(px(3.0))
-                        .px(px(5.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(chip_bg())
-                        .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x2a2a2e)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_left(path.clone(), Some(at), window, cx);
-                        }))
-                        .child(crate::shell::glyph_mark(glyph, 13.0, format!("chip-{id}-{n}"), theme, cx))
-                        .child(match &tab.agent {
-                            Some((agent, name)) => agent_mark(agent, name, 13.0).into_any_element(),
-                            None => icon(crate::tokens::icons::SQUARE_TERMINAL).size(px(13.0)).text_color(theme.muted_foreground).into_any_element(),
-                        }),
-                )
-            });
-            div()
-                .ml(px(28.0))
-                .mt(px(3.0))
-                .mb(px(1.0))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .p(px(3.0))
-                .px(px(4.0))
-                .border_1()
-                .border_color(line())
-                .rounded(px(8.0))
-                .bg(strip_bg())
-                .children(chips)
-                .child(div().ml_auto().flex_none().child(icon(CHEVRON_RIGHT).size(px(13.0)).text_color(chevron())))
-                .into_any_element()
+        let (face, name) = self.who(company, row.fox.as_deref(), 18.0, theme);
+        let (mark, what) = match &row.agent {
+            Some((agent, name)) => (agent_mark(agent, name, 13.0).into_any_element(), name.clone()),
+            None => (
+                icon(crate::tokens::icons::SQUARE_TERMINAL).size(px(13.0)).text_color(theme.muted_foreground).into_any_element(),
+                "Terminal".to_string(),
+            ),
         };
-        let task_key = row.task.as_ref().map(|task| task.key.clone());
-        let card = div()
-            .id(("left-card", id))
-            .group(SharedString::from(hover.clone()))
-            .relative()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .px(px(8.0))
-            .py(px(7.0))
-            .rounded(px(9.0))
-            .cursor_pointer()
-            .when(selected, |this| this.bg(selected_bg()))
-            .hover(|style| style.bg(hover_bg()))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_left(path.clone(), None, window, cx)))
-            .child(first)
-            .child(second)
-            .child(third)
-            .children(menu);
-        let card = row_probe(format!("card-{ix}-{k}"), card);
-        match task_key {
-            Some(key) => row_probe(format!("task-{key}"), card),
-            None => card.into_any_element(),
-        }
-    }
-
-    /// The Task list layout's row: the worktree's state, its bot, its task and branch, and how
-    /// long ago it changed.
-    fn task_list_row(&self, ix: usize, k: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.current_company() else { return div().into_any_element() };
-        let path = row.path.clone();
-        let selected = self.selected.as_ref() == Some(&path);
-        let (face, name, _) = self.worker_face(company, row, 20.0, theme);
-        let branch = self.git.get(&path).and_then(|status| status.branch.clone()).unwrap_or_else(|| row.label.clone());
-        let glyph = roll_up(self.worktree_glyphs(row, cx)).first().map(|(glyph, _)| *glyph).unwrap_or(Glyph::Idle);
-        let title = row.task.as_ref().map(|task| task.title.clone()).unwrap_or(name);
-        let age = row
-            .task
-            .as_ref()
-            .and_then(|task| loomfox_core::time::parse_rfc3339(&task.updated))
-            .map(|at| crate::activity::ago(at as i64, crate::activity::now()))
-            .unwrap_or_default();
-        let id = ix * 1000 + k;
-        let hover = format!("trow-hover-{id}");
-        let menu_open = self.tasks.assign_menu.as_ref() == Some(&path);
-        // A task's row: ⋯ on hover, as on its card (Assign to, Mute, Discard).
-        let menu = row.task.as_ref().map(|task| {
-            let trigger = probed(format!("trow-menu-{}", task.key), row_button(("trow-menu-trigger", id), ELLIPSIS, &hover, menu_open));
-            div()
-                .id(("trow-menu-wrap", id))
-                .absolute()
-                .top(px(4.0))
-                .right(px(4.0))
-                .when(!menu_open, |this| this.invisible().group_hover(SharedString::from(hover.clone()), |s| s.visible()))
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(self.assign_menu(id, row, trigger.into_any_element(), theme, cx))
-        });
+        let place = session_place(&row.path, self.git.get(&row.path).and_then(|status| status.branch.as_deref()));
+        let selected = self.selected.as_ref() == Some(&row.path)
+            && self.tab_sets.get(&row.path).is_some_and(|layout| layout.focused == row.pane && layout.focused().active == row.ix);
+        let (path, at) = (row.path.clone(), (row.pane, row.ix));
+        let id = ix * 1000 + n;
+        let glyph = row.glyph;
+        let tone = if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) };
         row_probe(
-            format!("trow-{ix}-{k}-{}", glyph.name()),
+            format!("session-{ix}-{n}-{}", glyph.name()),
             div()
-                .id(("left-trow", id))
-                .group(SharedString::from(hover.clone()))
-                .relative()
+                .id(("left-session", id))
+                .min_w_0()
                 .flex()
-                .items_center()
-                .gap(px(8.0))
+                .flex_col()
+                .gap(px(3.0))
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .when(selected, |this| this.bg(selected_bg()))
                 .hover(|style| style.bg(hover_bg()))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_left(path.clone(), None, window, cx)))
-                .child(crate::shell::glyph_mark(glyph, 13.0, format!("trow-{id}"), theme, cx))
-                .child(face)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_left(path.clone(), Some(at), window, cx)))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap(px(7.0))
+                        .min_w_0()
+                        .child(face)
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(div().flex_1().min_w(px(NAME_MIN)).truncate().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(title))
-                                .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(age)),
+                                .map(|this| if short_name(&name) { this.flex_none() } else { this.flex_shrink(1.0).min_w(px(NAME_MIN)).truncate() })
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(brand::cream())
+                                .child(name),
                         )
-                        .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(branch)),
+                        .child(div().flex_none().child(mark))
+                        .child(div().flex_shrink(GIVES_WAY).min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(what)),
                 )
-                .children(menu),
+                .child(
+                    div()
+                        .pl(px(25.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .min_w_0()
+                        .text_xs()
+                        .child(crate::shell::glyph_mark(glyph, 12.0, format!("session-{id}"), theme, cx))
+                        .child(div().flex_shrink(1.0).min_w_0().truncate().text_color(tone).child(row.words.clone()))
+                        .child(div().flex_shrink(GIVES_WAY).min_w_0().truncate().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(place)),
+                ),
         )
-        .into_any_element()
     }
 
     /// The Add project menu: Clone from GitHub, Open a folder, New empty project, New group.
@@ -1415,11 +1281,75 @@ mod tests {
         assert_eq!(group_digits(1_000_000), "1,000,000");
     }
 
+    /// One row per open session: two in one worktree are two rows, closing one leaves one,
+    /// closing both leaves none for that worktree while you on main stays. The rows come from
+    /// the tabs alone: the worktree's folder, branch and task stay on disk.
     #[test]
-    fn tab_and_project_counts_read_as_words() {
-        assert_eq!(tab_count(0), None);
-        assert_eq!(tab_count(1).as_deref(), Some("1 tab"));
-        assert_eq!(tab_count(3).as_deref(), Some("3 tabs"));
+    fn each_open_session_is_a_row_and_closing_it_takes_only_its_row() {
+        use crate::panes::Layout;
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("projects/booking/work/1-bright-heron");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let task_file = dir.path().join("projects/booking/tasks/1-bright-heron.md");
+        std::fs::create_dir_all(task_file.parent().unwrap()).unwrap();
+        std::fs::write(&task_file, "+++\ntitle = \"bright-heron\"\n+++\n").unwrap();
+        // (is a session, what) per tab: a Markdown tab is no session.
+        let mut layout: Layout<(bool, &str)> = Layout::new();
+        layout.focused_mut().push((true, "claude"));
+        layout.focused_mut().push((false, "README.md"));
+        layout.focused_mut().push((true, "terminal"));
+        let rows = |layout: &Layout<(bool, &str)>| sessions_in(layout, |tab| tab.0);
+        assert_eq!(rows(&layout), vec![(0, 0), (0, 2)]);
+        assert_eq!(nest_items(true, rows(&layout).len(), true), vec![NestItem::You, NestItem::Session(0), NestItem::Session(1), NestItem::NewWorktree]);
+        layout.take(0, 2);
+        assert_eq!(rows(&layout), vec![(0, 0)]);
+        layout.take(0, 0);
+        assert!(rows(&layout).is_empty());
+        assert_eq!(nest_items(true, 0, true), vec![NestItem::You, NestItem::NewWorktree], "you on main always");
+        assert!(worktree.is_dir() && task_file.is_file(), "closing sessions deletes nothing");
+        // A worktree is the project's by its folder, the checkout too; another project's isn't.
+        let project = dir.path().join("projects/booking");
+        assert!(in_project(&worktree, &project, Some(&project.join("repo"))));
+        assert!(in_project(&dir.path().join("elsewhere/repo"), &project, Some(&dir.path().join("elsewhere/repo"))));
+        assert!(!in_project(&dir.path().join("projects/site/work/2-x"), &project, None));
+        assert_eq!(session_place(&worktree, Some("test_fox/bright-heron")), "test_fox/bright-heron");
+        assert_eq!(session_place(&worktree, None), "1-bright-heron");
+    }
+
+    /// A session's row and tab say its own state in the board's words: never a task's status.
+    #[test]
+    fn a_session_says_its_own_state() {
+        use loomfox_core::task_state::TaskState;
+        let face = |state: Option<&TaskState>, status, exit, code, question: Option<&str>, paused| {
+            session_face(state, status, exit, code, question, paused, 0)
+        };
+        let working = TaskState::Working { detail: None };
+        assert_eq!(face(Some(&working), SessionStatus::Idle, None, None, None, false), (Glyph::Working, "Working".into()));
+        let asking = TaskState::NeedsYou { question: "Allow Bash?".into(), since: 0 };
+        assert_eq!(face(Some(&asking), SessionStatus::Working, None, None, None, false), (Glyph::NeedsYou, "Needs you: Allow Bash?".into()));
+        assert_eq!(face(None, SessionStatus::NeedsYou, None, None, Some("Which tone?"), false), (Glyph::NeedsYou, "Needs you: Which tone?".into()));
+        let jobs = TaskState::Monitoring { commands: vec!["npm run dev".into()] };
+        assert_eq!(face(Some(&jobs), SessionStatus::Ready, None, None, None, false), (Glyph::Monitoring, "Monitoring: npm run dev".into()));
+        // Its program ended with its tab still open: how it ended.
+        assert_eq!(face(Some(&working), SessionStatus::Failed, Some(Some(2)), Some(2), None, false), (Glyph::Failed, "Failed: exit 2".into()));
+        assert_eq!(face(None, SessionStatus::Ready, Some(Some(0)), None, None, false), (Glyph::Done, "Done".into()));
+        assert_eq!(face(None, SessionStatus::Failed, Some(None), None, None, false), (Glyph::Interrupted, "Interrupted".into()));
+        assert_eq!(face(None, SessionStatus::Failed, None, Some(1), None, false), (Glyph::Failed, "Failed: exit 1".into()));
+        // A terminal at its prompt is idle; a paused bot's session is paused.
+        assert_eq!(face(None, SessionStatus::Idle, None, None, None, false), (Glyph::Idle, "Idle".into()));
+        assert_eq!(face(Some(&working), SessionStatus::Working, None, None, None, true), (Glyph::Paused, "Paused".into()));
+        assert_eq!(face(Some(&TaskState::Done), SessionStatus::Ready, None, None, None, false), (Glyph::Done, "Done".into()));
+        let quiet = TaskState::Unverified { since: 0, after_restart: false };
+        assert_eq!(face(Some(&quiet), SessionStatus::Working, None, None, None, false).0, Glyph::NoUpdate);
+        for status in [SessionStatus::Working, SessionStatus::NeedsYou, SessionStatus::Failed, SessionStatus::Ready, SessionStatus::Idle] {
+            let (glyph, words) = face(None, status, None, None, None, false);
+            assert!(!matches!(glyph, Glyph::Queued | Glyph::Review | Glyph::WaitingOn), "{status:?}");
+            assert!(!words.contains("review") && !words.contains("Queued") && !words.contains("Closed"), "{words}");
+        }
+    }
+
+    #[test]
+    fn project_counts_read_as_words() {
         assert_eq!(project_count(1), "1 project");
         assert_eq!(project_count(8), "8 projects");
     }
