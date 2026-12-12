@@ -113,6 +113,16 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `send`, `pay`, `download`) to the action whose rule they follow. `log_step` appends each step
   (`ts`, `step`, `action`, `url`, `detail`, `task`, `outcome` done/asked/refused/failed,
   `approval`, `note`) to `foxes/{id}/browser.jsonl`, and `steps(company, fox, task)` reads them.
+- You browse as well as bots: an agent session of your own (no `LOOMFOX_FOX`, no bot in its
+  session file) drives the browser as `GOD` (`fox::GOD`), the id every `browser::` function
+  takes for you. Your rules are the same `[browser]` table, in the company's
+  `you/browser.toml` (absent: the bots' defaults), your steps go to `you/browser.jsonl`, and
+  your browser approvals are filed with `requested_by` and `[browser] fox` = `GOD` (shown as
+  "You"); "Always on this site" writes your `always`. `you/` is made on first use and refused
+  if it is a link. A bot's session can't browse as you and yours can't name a bot; outside a
+  Loomfox session `--worker` (or `LOOMFOX_FOX`) still names the bot. In the app the driver is
+  `Driver { fox: None, .. }`, and its Browser tab opens in the You row of the folder the
+  session runs in (`dir` in the request), else that project's You row.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
     A company or globe skill named in the fox's `fox.toml` `skills_off = [...]` is left out; the
@@ -1065,6 +1075,8 @@ The screenshot run also understands these variables:
   page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
   and `org-answer-<n>` opens the answer box on its nth live task.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
+- `LOOMFOX_SCREENSHOT_BROWSER=1` listens for `loomfox browser` steps as the app does (point
+  `LOOMFOX_HOST_DIR` at a scratch folder), so a stub agent's steps open its Browser tab.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
 - `LOOMFOX_SCREENSHOT_CLICKS=<steps>` clicks with real mouse events, run through the window's
