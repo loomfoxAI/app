@@ -1616,7 +1616,7 @@ impl Shell {
     pub(in crate::shell) fn open_docs(&mut self, url: &'static str, cx: &mut Context<Self>) {
         // Checks never open the browser.
         if !cfg!(feature = "screenshot") {
-            let _ = std::process::Command::new("open").arg(url).spawn();
+            let _ = loomfox_core::platform::command("open").arg(url).spawn();
         }
         self.onboarding.message = Some((true, format!("Opened {url} in your browser.")));
         cx.notify();
@@ -2876,7 +2876,7 @@ impl Shell {
                 // Shows the folder in Finder; checks never open it.
                 .on_click(move |_, _, _| {
                     if !cfg!(feature = "screenshot") {
-                        let _ = std::process::Command::new("open").arg(&root).spawn();
+                        let _ = loomfox_core::platform::command("open").arg(&root).spawn();
                     }
                 })
                 .child(div().flex_none().w(px(16.0)).flex().justify_center().child(lead))
@@ -3675,7 +3675,7 @@ fn full_user_name() -> String {
         return String::new();
     }
     // What NSFullUserName() returns: the account's full name.
-    std::process::Command::new("/usr/bin/id")
+    loomfox_core::platform::command("/usr/bin/id")
         .arg("-F")
         .output()
         .ok()

@@ -1223,17 +1223,26 @@ fn shown(tasked: bool, state: &TaskState, now: u64) -> bool {
 }
 
 /// Whether no session is mid-turn or asking you something: the session host can be swapped
-/// for one of this build without cutting a turn short.
-pub fn quiet<'a>(states: impl IntoIterator<Item = &'a TaskState>) -> bool {
-    !states.into_iter().any(|state| matches!(state, TaskState::Working { .. } | TaskState::NeedsYou { .. }))
+/// for one of this build without cutting a turn short. Working turns No update after
+/// [`STALE_AFTER`] by itself; a question unheard of for as long doesn't hold the swap either, as
+/// [`crate::host::upgrade::quiet`] has it.
+///
+/// [`STALE_AFTER`]: loomfox_core::task_state::STALE_AFTER
+pub fn quiet<'a>(states: impl IntoIterator<Item = &'a TaskState>, now: u64) -> bool {
+    !states.into_iter().any(|state| match state {
+        TaskState::Working { .. } => true,
+        TaskState::NeedsYou { since, .. } => now.saturating_sub(*since) < loomfox_core::task_state::STALE_AFTER,
+        _ => false,
+    })
 }
 
 /// [`quiet`] over every company's runs and sessions.
 pub fn all_quiet(companies: &[CompanyView]) -> bool {
-    quiet(companies.iter().flat_map(|company| {
+    let states = companies.iter().flat_map(|company| {
         let home = &company.home;
         home.runs.iter().map(|run| &run.state).chain(home.sessions.iter().map(|open| &open.state))
-    }))
+    });
+    quiet(states, loomfox_core::time::now_secs())
 }
 
 /// Re-derives each listed run's state from what the last load read, the session host's latest
@@ -1782,16 +1791,25 @@ mod rederive_tests {
     use super::*;
 
     /// A host of another build waits while any session is mid-turn or asking you something;
-    /// done, idle, ended or unreachable ones don't hold it.
+    /// done, idle, ended, unreachable or No update ones don't hold it, nor a question nobody
+    /// has heard of for STALE_AFTER.
     #[test]
     fn the_host_swap_waits_while_a_session_works_or_asks() {
+        let now = 1_800_000_000;
+        let stale = loomfox_core::task_state::STALE_AFTER;
         let working = TaskState::Working { detail: None };
-        let asking = TaskState::NeedsYou { question: "Ship it?".into(), since: 0 };
-        let calm = [TaskState::Idle, TaskState::Done, TaskState::NoSession];
-        assert!(quiet(&calm));
-        assert!(quiet(&[]));
-        assert!(!quiet(calm.iter().chain([&working])));
-        assert!(!quiet(calm.iter().chain([&asking])));
+        let asking = TaskState::NeedsYou { question: "Ship it?".into(), since: now - stale + 60 };
+        let calm = [
+            TaskState::Idle,
+            TaskState::Done,
+            TaskState::NoSession,
+            TaskState::Unverified { since: now - stale, after_restart: false },
+            TaskState::NeedsYou { question: "Ship it?".into(), since: now - stale },
+        ];
+        assert!(quiet(&calm, now));
+        assert!(quiet(&[], now));
+        assert!(!quiet(calm.iter().chain([&working]), now));
+        assert!(!quiet(calm.iter().chain([&asking]), now));
     }
 
     /// One liveness rule: the app's own terminals and the host's list, compared canonically (a

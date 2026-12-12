@@ -4,7 +4,7 @@
 //! no account. Which of these shows comes from `loomfox_core::github::check`.
 
 use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, div, prelude::*, px};
@@ -52,7 +52,7 @@ impl Shell {
     /// list once it succeeds.
     fn start_login(&mut self, cx: &mut Context<Self>) {
         let Some(gh) = loomfox_core::pr::gh() else { return };
-        let spawned = Command::new(gh)
+        let spawned = loomfox_core::platform::command(gh)
             .args(github::LOGIN_ARGS)
             // gh would open the page itself after Enter; Loomfox opens it once, below.
             .env("GH_BROWSER", "true")
@@ -210,7 +210,7 @@ impl Shell {
         self.projects.clone.error = None;
         cx.notify();
         let job = cx.background_executor().spawn(async move {
-            let output = Command::new(brew).args(["install", "gh"]).output().map_err(|error| error.to_string())?;
+            let output = loomfox_core::platform::command(brew).args(["install", "gh"]).output().map_err(|error| error.to_string())?;
             if output.status.success() {
                 Ok(())
             } else {

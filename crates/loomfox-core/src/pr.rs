@@ -6,7 +6,7 @@
 //! and where Homebrew puts it, as an app opened from the Finder has a short PATH.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -155,7 +155,7 @@ fn repo_slug(repo: &Path) -> Result<String, String> {
 fn run_gh(gh: &Path, repo: Option<&Path>, args: &[&str]) -> Result<String, String> {
     use std::io::Read;
     let neutral = tempfile::Builder::new().prefix("loomfox-gh").tempdir().map_err(|error| format!("Couldn't run gh: {error}"))?;
-    let mut command = Command::new(gh);
+    let mut command = crate::platform::command(gh);
     command
         .args(args)
         .current_dir(neutral.path())

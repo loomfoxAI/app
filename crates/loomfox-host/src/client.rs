@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -443,7 +443,7 @@ pub fn start_host(dir: &Path, program: &Path) -> io::Result<()> {
         .open(&paths.log)
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
-    let mut command = Command::new(program);
+    let mut command = loomfox_core::platform::command(program);
     command
         .arg("session-host")
         .env("LOOMFOX_HOST_DIR", dir)

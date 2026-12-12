@@ -1,6 +1,6 @@
 //! macOS and Linux: what Loomfox always did.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -23,16 +23,51 @@ pub fn catch_stop() {
     // and the app starts the session host from its background threads, which block most signals:
     // with SIGTERM blocked, Stop would never arrive. Nothing stays blocked here, and the threads
     // and programs this one starts from now on inherit that.
-    // SAFETY: sigemptyset fills `none`; pthread_sigmask only reads it.
-    unsafe {
-        let mut none: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut none);
-        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-    }
+    // SAFETY: pthread_sigmask only reads the empty set.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &no_signals(), std::ptr::null_mut()) };
     for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
         // SAFETY: the handler only stores to an atomic, which is safe in a signal handler.
         unsafe { libc::signal(signal, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
+}
+
+/// The empty signal set.
+fn no_signals() -> libc::sigset_t {
+    // SAFETY: sigemptyset initialises the zeroed set.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        none
+    }
+}
+
+pub fn command(program: &OsStr) -> Command {
+    let mut command = Command::new(program);
+    let none = no_signals();
+    // SAFETY: runs in the child between fork and exec, and only calls sigprocmask, which is
+    // async-signal-safe, on a set made before the fork.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
+pub fn with_signals_unblocked<T>(start: impl FnOnce() -> T) -> T {
+    // SAFETY: zeroed is a valid set for pthread_sigmask to write the old mask into.
+    let mut blocked: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: pthread_sigmask reads the empty set and writes this thread's old mask.
+    let changed = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &no_signals(), &mut blocked) } == 0;
+    let out = start();
+    if changed {
+        // SAFETY: restores the mask read above.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &blocked, std::ptr::null_mut()) };
+    }
+    out
 }
 
 pub struct RawStdin(Option<libc::termios>);
@@ -97,7 +132,7 @@ pub fn process_alive(pid: u32) -> bool {
 }
 
 pub fn kill_group(pid: u32) {
-    let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{pid}")]).stderr(Stdio::null()).status();
+    let _ = command(OsStr::new("/bin/kill")).args(["-KILL", &format!("-{pid}")]).stderr(Stdio::null()).status();
 }
 
 pub fn link_or_copy(target: &Path, link: &Path) -> io::Result<()> {
@@ -170,5 +205,65 @@ mod tests {
         // SAFETY: raise only sends a signal to this process, which now catches it.
         unsafe { libc::raise(libc::SIGHUP) };
         assert!(super::super::stop_requested());
+    }
+
+    /// Runs `start` on a thread that blocks every signal, as the app's background threads do.
+    fn from_a_blocking_thread<T: Send>(start: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    // SAFETY: sigfillset fills `all`; pthread_sigmask only reads it, for this thread.
+                    unsafe {
+                        let mut all: libc::sigset_t = std::mem::zeroed();
+                        libc::sigfillset(&mut all);
+                        libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+                    }
+                    start()
+                })
+                .join()
+                .unwrap()
+        })
+    }
+
+    /// Sends `child` SIGTERM and says whether it ended of it within three seconds (else kills it).
+    fn ends_on_sigterm(mut child: std::process::Child) -> bool {
+        use std::os::unix::process::ExitStatusExt;
+        // SAFETY: kill only sends a signal to the child started above.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status.signal() == Some(libc::SIGTERM);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        false
+    }
+
+    #[test]
+    fn a_program_started_from_a_thread_that_blocks_signals_gets_sigterm() {
+        let started = from_a_blocking_thread(|| super::super::command("sleep").arg("30").spawn().unwrap());
+        assert!(ends_on_sigterm(started), "a program from `command` ignored SIGTERM");
+        let pty_like = from_a_blocking_thread(|| {
+            super::super::with_signals_unblocked(|| std::process::Command::new("sleep").arg("30").spawn().unwrap())
+        });
+        assert!(ends_on_sigterm(pty_like), "a program started in `with_signals_unblocked` ignored SIGTERM");
+        // What these guard against: a plain Command from such a thread keeps SIGTERM blocked.
+        let plain = from_a_blocking_thread(|| std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        assert!(!ends_on_sigterm(plain), "a plain Command no longer inherits the blocked mask");
+    }
+
+    #[test]
+    fn with_signals_unblocked_blocks_again_what_was_blocked() {
+        let still = from_a_blocking_thread(|| {
+            super::super::with_signals_unblocked(|| ());
+            // SAFETY: zeroed is a valid set to read this thread's mask into.
+            let mut now: libc::sigset_t = unsafe { std::mem::zeroed() };
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now) };
+            unsafe { libc::sigismember(&now, libc::SIGTERM) == 1 }
+        });
+        assert!(still, "the thread's mask was left changed");
     }
 }

@@ -63,7 +63,7 @@ fn system_reduce_motion() -> bool {
             return false;
         }
         // NSWorkspace.accessibilityDisplayShouldReduceMotion reads this preference.
-        std::process::Command::new("/usr/bin/defaults")
+        loomfox_core::platform::command("/usr/bin/defaults")
             .args(["read", "com.apple.universalaccess", "reduceMotion"])
             .output()
             .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "1")

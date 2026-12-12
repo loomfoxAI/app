@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use loomfox_core::agents::{self as caps, AgentsFile, Caps};
 
@@ -427,7 +426,7 @@ pub fn login_path() -> Option<String> {
     }
     let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
     let output =
-        Command::new(shell).args(["-lc", "printf '__LOOMFOX_PATH__%s__LOOMFOX_PATH__' \"$PATH\""]).output().ok()?;
+        loomfox_core::platform::command(shell).args(["-lc", "printf '__LOOMFOX_PATH__%s__LOOMFOX_PATH__' \"$PATH\""]).output().ok()?;
     parse_marked_path(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -475,7 +474,7 @@ pub fn docs_url(id: &str) -> Option<&'static str> {
 pub fn version(program: &Path, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut child = Command::new(program)
+    let mut child = loomfox_core::platform::command(program)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

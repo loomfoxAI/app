@@ -74,17 +74,12 @@ pub fn same_user(stream: &Stream) -> bool {
 }
 
 pub fn detach(command: &mut Command) -> &mut Command {
-    // SAFETY: setsid, sigemptyset and sigprocmask are async-signal-safe; they only detach the
-    // child from our session and clear the signal mask it would inherit from the spawning thread
-    // (the app's background threads block SIGTERM, SIGHUP and SIGINT, which the host must get).
+    // SAFETY: setsid is async-signal-safe and only detaches the child from our session. The
+    // signal mask it would inherit from the spawning thread is cleared by
+    // `loomfox_core::platform::command`, which made `command`.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut none: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            if libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())

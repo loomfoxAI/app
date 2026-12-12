@@ -616,7 +616,7 @@ pub fn find(home: &Path, query: &str, path: Option<&str>) -> Result<Vec<Found>, 
     if query.is_empty() || query.starts_with('-') || query.chars().any(char::is_control) {
         return Err("Type what the skill should do.".into());
     }
-    let mut command = std::process::Command::new("npx");
+    let mut command = crate::platform::command("npx");
     command.args(["-y", "skills", "find", query]);
     command
         .env("HOME", home)

@@ -1341,7 +1341,7 @@ impl Shell {
         let folder = project.external.clone().or_else(|| project.repo.clone()).unwrap_or_else(|| project.path.clone());
         if cfg!(feature = "screenshot") {
             self.projects.settings_error = Some(format!("Opened in {editor}."));
-        } else if let Err(error) = std::process::Command::new("open").arg("-a").arg(&editor).arg(&folder).spawn() {
+        } else if let Err(error) = loomfox_core::platform::command("open").arg("-a").arg(&editor).arg(&folder).spawn() {
             self.projects.settings_error = Some(format!("Couldn't open {editor}: {error}"));
         }
         cx.notify();

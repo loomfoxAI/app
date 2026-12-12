@@ -89,7 +89,7 @@ pub fn is_agent_name(title: &str) -> bool {
 
 #[cfg(unix)]
 fn ps(args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("/bin/ps").args(args).output().ok()?;
+    let output = loomfox_core::platform::command("/bin/ps").args(args).output().ok()?;
     // `ps -p` exits non-zero when some pid is gone; what it printed still holds.
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }

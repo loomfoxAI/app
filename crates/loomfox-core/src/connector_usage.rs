@@ -16,7 +16,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -81,7 +80,7 @@ pub struct Program(pub PathBuf);
 
 impl Runner for Program {
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new(&self.0).args(args).output().map_err(|error| format!("Couldn't run {}: {error}", self.0.display()))?;
+        let output = crate::platform::command(&self.0).args(args).output().map_err(|error| format!("Couldn't run {}: {error}", self.0.display()))?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {

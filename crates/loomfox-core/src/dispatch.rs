@@ -334,7 +334,7 @@ pub fn merge_memory(company: &Path, run: &mut Run) -> Result<Merge, String> {
         for (path, text) in paths.iter().zip([&theirs, &base_text, &mine]) {
             std::fs::write(path, text).map_err(|error| error.to_string())?;
         }
-        let out = std::process::Command::new("git")
+        let out = crate::platform::command("git")
             .args(["merge-file", "-p", "-L", "MEMORY.md now", "-L", "when the run started", "-L", "this run"])
             .args(&paths)
             .output()

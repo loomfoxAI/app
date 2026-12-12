@@ -281,7 +281,7 @@ impl Shell {
     }
 
     fn diagnostics(&self) -> String {
-        let macos = std::process::Command::new("/usr/bin/sw_vers")
+        let macos = loomfox_core::platform::command("/usr/bin/sw_vers")
             .arg("-productVersion")
             .output()
             .ok()
