@@ -220,10 +220,11 @@ impl Shell {
         }
     }
 
-    /// The CEO worker when the company has one, else the chosen agent (Claude Code or Codex).
+    /// The company's lead (`CompanyView::lead`) when it has one, else the chosen agent (Claude
+    /// Code or Codex).
     pub(in crate::shell) fn hire_writer(&self) -> Result<Writer, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
-        if let Some(ceo) = company.profiles.iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo"))) {
+        if let Some(ceo) = company.lead(None) {
             return self.writer_for(&company.path, ceo);
         }
         let installed = self.installed_agents();

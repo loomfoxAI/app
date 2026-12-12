@@ -55,7 +55,7 @@ impl Shell {
 
     pub(in crate::shell) fn discovery_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some((_, ceo)) = self.ceo() else {
-            return page_scroll("discovery-scroll", div().child(quiet("Discovery needs a CEO. Hire one from Bots.", theme)));
+            return page_scroll("discovery-scroll", div().child(quiet("Discovery needs a bot to lead it. Hire one from Bots.", theme)));
         };
         let problem = loomfox_core::problem::read(&company.path);
         let proposal = self.ceo_proposal(company);
