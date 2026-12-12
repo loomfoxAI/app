@@ -1000,18 +1000,23 @@ fn home(
         .into_iter()
         .filter(|session| session.agent != "shell" || session.status.as_deref() == Some("needs_you"))
         .collect();
-    // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
-    let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
-    // One you closed is unlinked from its task: it never speaks for it.
+    // Of each open task's sessions (by any bots and you) the one that most needs saying speaks
+    // for it, the latest among equals ([`task_state::urgency`]); those of finished tasks are
+    // over. One you closed is unlinked from its task: it never speaks for it.
+    let mut latest: HashMap<(String, String), (&usage::Session, (u8, u64, u64))> = HashMap::new();
     for session in sessions.iter().filter(|session| task_state::linked(session)) {
         let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
-        if statuses.get(&key).is_some_and(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) {
-            let slot = latest.entry(key).or_insert(session);
-            if (session.started, session.last) > (slot.started, slot.last) {
-                *slot = session;
-            }
+        let Some(status) = statuses.get(&key).filter(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) else {
+            continue;
+        };
+        let state = task_state::derive(*status, &[facts(session)], app_started, now);
+        let rank = (task_state::urgency(&state, now), session.started, session.last);
+        let slot = latest.entry(key).or_insert((session, rank));
+        if rank > slot.1 {
+            *slot = (session, rank);
         }
     }
+    let latest: HashMap<(String, String), &usage::Session> = latest.into_iter().map(|(key, (session, _))| (key, session)).collect();
     let runs = sessions
         .iter()
         .filter_map(|session| {

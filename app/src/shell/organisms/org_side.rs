@@ -769,7 +769,7 @@ impl Shell {
             },
             LiveTask::Task { project, task } => {
                 let (glyph, state) = match task.status {
-                    TaskStatus::Doing => (Glyph::Queued, "No agent on it".to_string()),
+                    TaskStatus::Doing => (Glyph::Queued, "Doing".to_string()),
                     TaskStatus::Review => (Glyph::Review, format!("In review · waiting on {}", reviewer_name(company, project, task))),
                     _ if !task.deps.is_empty() => (Glyph::Queued, format!("Queued · starts after {}", task.deps.join(", "))),
                     _ => (Glyph::Queued, "Queued".to_string()),

@@ -56,7 +56,7 @@ pub struct SessionFacts<'a> {
 pub enum TaskState {
     /// Not started: no session yet, or none since it went back to the queue.
     Queued,
-    /// In progress with no agent session on it (someone works on it by hand).
+    /// In progress with no session linked to it: its plain status, Doing.
     NoSession,
     /// The agent is working; `detail` is what its hooks last said.
     Working { detail: Option<String> },
@@ -268,7 +268,7 @@ impl TaskState {
     pub fn name(&self) -> &'static str {
         match self {
             TaskState::Queued => "Queued",
-            TaskState::NoSession => "No agent",
+            TaskState::NoSession => "Doing",
             TaskState::Working { .. } => "Working",
             TaskState::Monitoring { .. } => "Monitoring",
             TaskState::Unverified { after_restart: false, .. } => "No update",
@@ -346,7 +346,7 @@ impl TaskState {
         };
         let face = match self {
             TaskState::Queued => face("Queued".into(), Tone::Quiet, false, false, &[]),
-            TaskState::NoSession => face("No agent on it".into(), Tone::Quiet, false, false, &[]),
+            TaskState::NoSession => face("Doing".into(), Tone::Quiet, false, false, &[]),
             TaskState::Working { .. } => face("Working".into(), Tone::Live, false, true, &[OpenTerminal]),
             TaskState::NeedsYou { question, .. } => {
                 let label = if question.is_empty() { "Needs you".to_string() } else { format!("Needs you: {question}") };
@@ -408,20 +408,25 @@ pub fn paused_line(reason: Option<&str>) -> String {
     }
 }
 
-/// Where a task stands. `sessions`: the task's sessions in any order (the latest started one
-/// that you didn't close counts: a closed one is unlinked); `app_started`: when this app started
-/// (Unix seconds), so evidence from before it is told as such.
+/// Where a task stands. `sessions`: the task's sessions in any order, by any bots and you; the
+/// one that most needs saying speaks for it ([`urgency`], the latest started among equals), and
+/// one you closed is unlinked and never does; `app_started`: when this app started (Unix
+/// seconds), so evidence from before it is told as such. With none linked, its plain status.
 pub fn derive(status: TaskStatus, sessions: &[SessionFacts], app_started: u64, now: u64) -> TaskState {
     match status {
         TaskStatus::Done | TaskStatus::Discarded => return TaskState::Done,
         TaskStatus::Review => return TaskState::Review,
         TaskStatus::Todo | TaskStatus::Doing => {},
     }
-    let linked = sessions.iter().filter(|facts| linked(facts.session));
-    let Some(facts) = linked.max_by_key(|facts| (facts.session.started, facts.session.last)) else {
+    let Some(state) = sessions
+        .iter()
+        .filter(|facts| linked(facts.session))
+        .map(|facts| (session_state(facts, app_started, now), facts.session.started, facts.session.last))
+        .max_by_key(|(state, started, last)| (urgency(state, now), *started, *last))
+        .map(|(state, ..)| state)
+    else {
         return if status == TaskStatus::Doing { TaskState::NoSession } else { TaskState::Queued };
     };
-    let state = session_state(facts, app_started, now);
     // Sent back to the queue: a session that is over no longer speaks for it.
     if status == TaskStatus::Todo && !state.face(now).running {
         return TaskState::Queued;
@@ -453,6 +458,20 @@ pub fn for_task(
             if held == TaskState::NoSession { state } else { held }
         },
         state => state.held_by(holds),
+    }
+}
+
+/// How much a session's state needs saying for its task: a question asked now first, then
+/// what runs, then what ended badly or without a report, then the rest. A session that ended
+/// doesn't outshout one still at work on the task.
+pub fn urgency(state: &TaskState, now: u64) -> u8 {
+    let face = state.face(now);
+    match state {
+        TaskState::NeedsYou { .. } => 5,
+        _ if face.running => 4,
+        TaskState::Failed { .. } => 3,
+        _ if face.badge.is_some() => 2,
+        _ => 1,
     }
 }
 
@@ -766,6 +785,35 @@ mod tests {
         let mut cut = session(Some("working"), 5 * 60);
         cut.exited = true;
         assert_eq!(state(&cut, Liveness::Gone).kind(), Kind::Interrupted);
+    }
+
+    /// A task formed from sessions by several bots says what most needs saying of any of them,
+    /// not just its latest one's.
+    #[test]
+    fn a_tasks_state_rolls_up_all_its_sessions() {
+        let mut asking = session(Some("needs_you"), 10 * 60);
+        asking.fox = Some("fern".into());
+        asking.started = NOW - 3 * HOUR;
+        let mut working = session(Some("working"), 60);
+        working.fox = Some("reed".into());
+        working.started = NOW - 60;
+        let both = [facts(&working, Liveness::Alive), facts(&asking, Liveness::Alive)];
+        assert_eq!(derive(TaskStatus::Doing, &both, 0, NOW).kind(), Kind::NeedsYou, "an older question still asks");
+        let mut failed = session(Some("working"), 60);
+        failed.exited = true;
+        failed.exit_code = Some(1);
+        let two = [facts(&working, Liveness::Alive), facts(&failed, Liveness::Gone)];
+        assert_eq!(derive(TaskStatus::Doing, &two, 0, NOW).kind(), Kind::Working, "one still at work speaks over one that ended");
+        let mut quiet = session(None, 3 * HOUR);
+        quiet.exited = true;
+        quiet.exit_code = Some(0);
+        quiet.status = Some("ready".into());
+        quiet.started = NOW - 30;
+        let ended = [facts(&failed, Liveness::Gone), facts(&quiet, Liveness::Gone)];
+        assert_eq!(derive(TaskStatus::Doing, &ended, 0, NOW).kind(), Kind::Failed, "a failure over a newer quiet end");
+        // No linked session: its plain status.
+        assert_eq!(derive(TaskStatus::Doing, &[], 0, NOW).face(NOW).label, "Doing");
+        assert_eq!(derive(TaskStatus::Review, &both, 0, NOW), TaskState::Review);
     }
 
     /// A session's own state never carries its task's status: Review or Done on the task
