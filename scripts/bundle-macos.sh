@@ -7,9 +7,11 @@
 # (Contents/Resources/bin/loomfox). Contents/MacOS/loomfox links to the CLI: sessions started
 # by builds from before the CLI run `…/MacOS/loomfox hook`, which the CLI answers.
 #
-# The build id `version+sha[.dirty]` goes into the binary (LOOMFOX_BUILD_ID, see app/build.rs)
+# The build id `version+sha[.dirty]` goes into the binary (LOOMFOX_BUILD_ID, see crates/loomfox-host/build.rs)
 # and into Info.plist as CFBundleVersion. Installing over a running Loomfox is fine: the running
 # app notices the new build id within 30 s and shows "Update Available"; Update relaunches it.
+# Nothing here stops the session host: the app swaps a host of another build for its own at a
+# quiet moment (loomfox_host::upgrade), and the sessions resume in place.
 #
 # Progress goes to ~/Library/Application Support/Loomfox/update.json (LOOMFOX_UPDATE_STATUS to
 # move it; the cargo log is update.log next to it), which a running Loomfox shows in its card:

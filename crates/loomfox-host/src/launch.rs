@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use loomfox_agents::catalog::{AgentSpec, Hooks};
+use loomfox_core::agents::{Caps, Resume};
 use loomfox_agents::{devin, hook};
 use loomfox_agents::session::{self, SessionEvent};
 use loomfox_term::SpawnSpec;
@@ -20,6 +21,64 @@ pub struct Plan {
     pub cmd: String,
     /// `claude`, `codex`, … or `shell`.
     pub launch: String,
+    /// The agent's own arguments (before Loomfox's hooks), as the session file's start record
+    /// keeps them for recovery.
+    pub args: Vec<String>,
+    /// The conversation id chosen at launch ([`Caps::session_id_flag`]).
+    pub conversation: Option<String>,
+}
+
+/// A new conversation id in UUID form (version 4): what an agent that takes one at launch
+/// (`--session-id`) is given.
+pub fn new_conversation_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let half = |salt: u64| {
+        // A RandomState's keys are random for each process.
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(nanos);
+        hasher.write_u32(std::process::id());
+        hasher.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
+        hasher.write_u64(salt);
+        hasher.finish()
+    };
+    let bytes = (u128::from(half(1)) << 64 | u128::from(half(2))).to_be_bytes();
+    let mut bytes = bytes;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+}
+
+/// The arguments that start a session's agent again in its place, from those its start record
+/// kept: with its resume flag and conversation id when it has both (and no id set at launch
+/// again); else as first started, fresh. Whether it resumes.
+pub fn resume_args(caps: &Caps, recorded: &[String], conversation: Option<&str>) -> (Vec<String>, bool) {
+    let mut args = Vec::new();
+    let mut given = recorded.iter();
+    while let Some(arg) = given.next() {
+        if caps.session_id_flag.is_some_and(|flag| flag == arg) {
+            given.next();
+            continue;
+        }
+        args.push(arg.clone());
+    }
+    let Some(id) = conversation.filter(|id| !id.is_empty()) else {
+        return (recorded.to_vec(), false);
+    };
+    match caps.resume {
+        Resume::Flag(flag) => {
+            args.splice(0..0, [flag.to_string(), id.to_string()]);
+            (args, true)
+        },
+        Resume::Subcommand(word) => {
+            args.splice(0..0, [word.to_string(), id.to_string()]);
+            (args, true)
+        },
+        Resume::None => (recorded.to_vec(), false),
+    }
 }
 
 /// The user's login shell (PowerShell on Windows).
@@ -145,6 +204,22 @@ pub fn plan(agent: Option<&AgentSpec>, cwd: PathBuf, mut env: HashMap<String, St
         }
     });
     let agent = devin.as_ref().or(agent);
+    // An agent that takes its conversation's id at launch gets one, so a session cut off with
+    // the host can resume it; not one already told which conversation to use.
+    let mut conversation = None;
+    let chosen = agent.and_then(|agent| {
+        let flag = agent.caps.session_id_flag?;
+        let told = agent.args.iter().any(|arg| arg == flag || arg == "--resume" || arg == "-r" || arg == "--continue" || arg == "-c");
+        if told || session.is_none() {
+            return None;
+        }
+        let id = new_conversation_id();
+        conversation = Some(id.clone());
+        let mut agent = agent.clone();
+        agent.args.splice(0..0, [flag.to_string(), id]);
+        Some(agent)
+    });
+    let agent = chosen.as_ref().or(agent);
     let (program, args, name, cmd) = sys::command(agent, session);
     if let Some(agent) = agent {
         env.extend(agent.env.iter().cloned());
@@ -157,7 +232,8 @@ pub fn plan(agent: Option<&AgentSpec>, cwd: PathBuf, mut env: HashMap<String, St
         }
     }
     let launch = agent.map(|agent| agent.id.clone()).unwrap_or_else(|| "shell".into());
-    Plan { spec: SpawnSpec { program, args, cwd, env, title: None }, name, cmd, launch }
+    let agent_args = agent.map(|agent| agent.args.clone()).unwrap_or_default();
+    Plan { spec: SpawnSpec { program, args, cwd, env, title: None }, name, cmd, launch, args: agent_args, conversation }
 }
 
 /// macOS and Linux: everything through the login shell.
@@ -327,11 +403,17 @@ pub struct Context {
     pub project: Option<String>,
     /// The task's key: its number, or `old-{folder}`.
     pub task: Option<String>,
+    /// The agent's last argument is its first prompt, which recovery never sends again.
+    pub prompt_arg: bool,
 }
 
 /// Writes the session file's start record.
 pub fn record_start(plan: &Plan, context: &Context) -> std::io::Result<()> {
     let Some(path) = &context.session_path else { return Ok(()) };
+    let mut args = plan.args.clone();
+    if context.prompt_arg {
+        args.pop();
+    }
     session::append(
         path,
         SessionEvent::Start {
@@ -343,6 +425,8 @@ pub fn record_start(plan: &Plan, context: &Context) -> std::io::Result<()> {
             worktree: plan.spec.cwd.to_string_lossy().to_string(),
             task: context.task.clone(),
             cmd: plan.cmd.clone(),
+            args,
+            conversation: plan.conversation.clone(),
         },
     )
 }
@@ -376,6 +460,39 @@ mod tests {
         assert_eq!(merged["permissions"]["defaultMode"], "auto");
         assert_eq!(merged["permissions"]["deny"], json!(["Bash(rm:*)", "Read(.env)"]), "both deny lists");
         assert_eq!(merged["permissions"]["allow"], json!(["Bash(ls)", "Bash(loomfox:*)"]), "an allowed rule that is denied is dropped");
+    }
+
+    /// Each agent resumes by its own flag, with its id, and only what it was first started
+    /// with besides; without an id (or a way to resume) it starts as first started.
+    #[test]
+    fn a_lost_session_resumes_with_its_agents_own_flag() {
+        use loomfox_core::agents;
+        let recorded: Vec<String> = ["--session-id", "a-b", "--model", "haiku"].map(String::from).to_vec();
+        assert_eq!(resume_args(&agents::CLAUDE, &recorded, Some("a-b")), (["--resume", "a-b", "--model", "haiku"].map(String::from).to_vec(), true));
+        assert_eq!(resume_args(&agents::CLAUDE, &recorded, None), (recorded.clone(), false));
+        let codex: Vec<String> = ["-m", "gpt-6"].map(String::from).to_vec();
+        assert_eq!(resume_args(&agents::CODEX, &codex, Some("t-1")), (["resume", "t-1", "-m", "gpt-6"].map(String::from).to_vec(), true));
+        assert_eq!(resume_args(&agents::NONE, &codex, Some("t-1")), (codex.clone(), false), "an agent that can't resume starts fresh");
+        assert_eq!(resume_args(&agents::CURSOR, &codex, None), (codex, false), "nor one whose id isn't known");
+        let id = new_conversation_id();
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.as_bytes()[14], b'4');
+        assert_ne!(id, new_conversation_id());
+    }
+
+    /// Claude Code gets an id at launch, kept for recovery; one told which conversation to use,
+    /// and an agent that takes none, doesn't.
+    #[test]
+    fn claude_code_starts_with_an_id_of_loomfoxs_choosing() {
+        let claude = loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "claude").unwrap();
+        let session = Path::new("/tmp/s.jsonl");
+        let plan = plan(Some(&claude), std::env::temp_dir(), HashMap::new(), Some(session));
+        let id = plan.conversation.clone().unwrap();
+        assert_eq!(plan.args[..2], ["--session-id".to_string(), id]);
+        let told = AgentSpec { args: vec!["--resume".into(), "x".into()], ..claude };
+        assert_eq!(super::plan(Some(&told), std::env::temp_dir(), HashMap::new(), Some(session)).conversation, None);
+        let codex = loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "codex").unwrap();
+        assert_eq!(super::plan(Some(&codex), std::env::temp_dir(), HashMap::new(), Some(session)).conversation, None);
     }
 
     #[test]
@@ -517,7 +634,8 @@ mod tests {
         let session = PathBuf::from("/tmp/s.jsonl");
         let plan = plan(Some(&agent), PathBuf::from("/tmp"), HashMap::new(), Some(&session));
         assert_eq!(plan.spec.args[0], "-lc");
-        assert!(plan.spec.args[1].ends_with("exec 'claude' 'Fix the calendar'"), "{}", plan.spec.args[1]);
+        let id = plan.conversation.clone().unwrap();
+        assert!(plan.spec.args[1].ends_with(&format!("exec 'claude' '--session-id' '{id}' 'Fix the calendar'")), "{}", plan.spec.args[1]);
         assert_eq!(plan.spec.env.get("LOOMFOX_SESSION").map(String::as_str), Some("/tmp/s.jsonl"));
         assert_eq!(plan.spec.env.get("CLAUDE_X").map(String::as_str), Some("1"));
         let context = Context {

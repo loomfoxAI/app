@@ -167,6 +167,7 @@ pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start)
         company: Some(company.name.clone()),
         project: Some(project.id.clone()),
         task: task.map(|task| task.key.clone()),
+        prompt_arg: typed.is_none(),
     };
     let fail = |run: dispatch::Run, why: String| {
         loomfox_core::run_end::end(&company.path, run, loomfox_core::run_end::How::SpawnFailed);

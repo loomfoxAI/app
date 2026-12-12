@@ -192,6 +192,12 @@ pub struct Shell {
     seen_sessions: std::collections::HashSet<(u32, u64)>,
     /// The host connection whose sessions were last picked up ([`crate::host::generation`]).
     host_generation: u64,
+    /// The host answering now is of another build (its pid): swapped at a quiet moment, or by
+    /// "Finish update: restart sessions".
+    stale_host: Option<u32>,
+    /// This app has swapped a host once: the one it started is its own build, and another
+    /// build's app sharing the folder isn't fought over.
+    host_swapped: bool,
     /// Watches the Loomfox folder for changes made outside the app (the CLI, an agent).
     _watcher: Option<notify::RecommendedWatcher>,
     _subscriptions: Vec<Subscription>,
@@ -358,6 +364,8 @@ impl Shell {
             pruned_once: false,
             seen_sessions: Default::default(),
             host_generation: 0,
+            stale_host: None,
+            host_swapped: false,
             _watcher: None,
             _subscriptions: vec![activation, search_events, company_find_events, company_scope_events, globe_rename_events, file_events],
             window_save: None,
@@ -794,13 +802,14 @@ impl Shell {
         if let Some(key) = &task_key {
             env.insert("LOOMFOX_TASK".to_string(), key.clone());
         }
-        let record = match SessionFile::new(&project.path.join("sessions")) {
+        let mut record = match SessionFile::new(&project.path.join("sessions")) {
             Ok(file) => Some(Record {
                 file,
                 fox,
                 company: Some(company.name.clone()),
                 project: Some(project.id.clone()),
                 task: task_key.clone(),
+                prompt_arg: false,
             }),
             Err(error) => {
                 eprintln!("loomfox: no session record for {}: {error}", project.path.display());
@@ -864,6 +873,9 @@ impl Shell {
         {
             if loomfox_agents::catalog::takes_prompt(spec) {
                 spec.args.push(text);
+                if let Some(record) = &mut record {
+                    record.prompt_arg = true;
+                }
             } else {
                 typed = Some(text);
             }
@@ -886,13 +898,20 @@ impl Shell {
         self.add_terminal_tab(path, view, tab_fox, cx);
     }
 
-    fn add_terminal_tab(
+    pub(in crate::shell) fn add_terminal_tab(
         &mut self,
         path: &Path,
         view: gpui::Entity<TerminalView>,
         fox: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.watch_terminal(&view, cx);
+        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox, name: None }, cx);
+    }
+
+    /// Follows a terminal tab's view: its titles, statuses and end.
+    pub(in crate::shell) fn watch_terminal(&mut self, view: &gpui::Entity<TerminalView>, cx: &mut Context<Self>) {
+        let view = view.clone();
         // Titles and statuses change the tab bar and the sidebar.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, _, _: &Exited, cx| this.refresh(cx)).detach();
@@ -916,7 +935,6 @@ impl Shell {
         if let Some(key) = view.read(cx).host_key() {
             self.seen_sessions.insert(key);
         }
-        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox, name: None }, cx);
     }
 
     /// Shows again the tabs whose programs the session host kept running (or that ended while
@@ -943,6 +961,8 @@ impl Shell {
             eprintln!("loomfox: session host pid {} has {} sessions", host.host_pid, sessions.len());
         }
         let _ = self.pick_up(sessions, log, cx);
+        // The tabs you hadn't closed that it doesn't run: started again in place, or shown ended.
+        self.restore_saved(cx);
         // What ended while no app was open (a crash, a reboot) is recorded before it is shown.
         self.settle_runs(cx);
     }
@@ -992,29 +1012,7 @@ impl Shell {
                 continue;
             }
             let fox = info.meta["fox"].as_str().map(str::to_string);
-            let launch = match info.meta["launch"].as_str() {
-                None | Some("shell") => Launch::Shell,
-                Some(id) => Launch::Agent(
-                    loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == id).unwrap_or_else(|| {
-                        // A custom agent: what the tab shows needs only its id and name.
-                        let name = info.meta["name"].as_str().unwrap_or(id);
-                        loomfox_agents::catalog::AgentSpec {
-                            id: id.into(),
-                            name: name.into(),
-                            command: String::new(),
-                            args: Vec::new(),
-                            env: Vec::new(),
-                            hooks: loomfox_agents::catalog::Hooks::None,
-                            builtin: false,
-                            enabled: true,
-                            install: None,
-                            caps: &loomfox_core::agents::NONE,
-                            recommended: None,
-                            variant_of: None,
-                        }
-                    }),
-                ),
-            };
+            let launch = launch_of(info.meta["launch"].as_str(), info.meta["name"].as_str());
             let mono = self.mono.clone();
             let view = cx.new(|cx| TerminalView::restore(&host, &info, launch, mono, cx));
             restored.push(view.clone());
@@ -1250,6 +1248,30 @@ impl Shell {
         company.home.runs.iter().find(|run| &run.project == project && run.task_key.as_deref() == Some(task.key.as_str()))
     }
 
+}
+
+/// What a session runs, from the id (and name) its host meta or start record gives: a shell,
+/// a built-in agent, or a custom one, of which a tab needs only the id and name.
+pub(in crate::shell) fn launch_of(id: Option<&str>, name: Option<&str>) -> Launch {
+    match id {
+        None | Some("shell") => Launch::Shell,
+        Some(id) => Launch::Agent(loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == id).unwrap_or_else(|| {
+            loomfox_agents::catalog::AgentSpec {
+                id: id.into(),
+                name: name.unwrap_or(id).into(),
+                command: String::new(),
+                args: Vec::new(),
+                env: Vec::new(),
+                hooks: loomfox_agents::catalog::Hooks::None,
+                builtin: false,
+                enabled: true,
+                install: None,
+                caps: &loomfox_core::agents::NONE,
+                recommended: None,
+                variant_of: None,
+            }
+        })),
+    }
 }
 
 // Screenshot check hooks.
@@ -1856,6 +1878,7 @@ impl Render for Shell {
             window.focus(&self.onboarding.focus, cx);
         }
         self.save_layouts(cx);
+        self.save_open_sessions(cx);
         if std::mem::take(&mut self.refocus) {
             if self.mode == CODE_MODE && self.active_tab().is_some() {
                 self.focus_active(window, cx);
@@ -1950,9 +1973,11 @@ impl Render for Shell {
             .when(code && status_bar, |this| {
                 let chip = self.update_chip(&theme, cx);
                 let setup = self.setup_chip(&theme, cx);
+                let restart = self.restart_chip(&theme, cx);
                 this.child(
                     self.footer(&theme, cx)
                         .when_some(setup, |footer, chip| footer.child(chip))
+                        .when_some(restart, |footer, chip| footer.child(chip))
                         .when_some(chip, |footer, chip| footer.child(chip)),
                 )
             })

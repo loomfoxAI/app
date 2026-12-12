@@ -99,12 +99,15 @@ impl Shell {
                     .background_executor()
                     .spawn(async move {
                         let host = crate::host::shared()?;
-                        Some((host.host_pid, crate::host::generation(), host.list()))
+                        let stale = crate::host::upgrade::stale(&host);
+                        let list = host.list();
+                        let quiet = list.as_ref().is_ok_and(|listed| crate::host::upgrade::quiet(listed));
+                        Some((host.host_pid, crate::host::generation(), list, (stale, quiet)))
                     })
                     .await;
                 let gone = this
                     .update(cx, |this, cx| {
-                        let Some((pid, generation, Ok(sessions))) = listed else {
+                        let Some((pid, generation, Ok(sessions), (stale, quiet))) = listed else {
                             // No word from the host: what it runs is unknown, not what it last
                             // said. Its sessions go Unknown, then Unreachable (see data.rs).
                             // Re-derived each time (it reads no file), so Unknown turns Unreachable
@@ -134,6 +137,8 @@ impl Shell {
                                 .filter_map(|view| view.read(cx).exit().is_none().then(|| view.read(cx).host_key()).flatten())
                                 .collect();
                             this.seen_sessions.retain(|key| held.contains(key));
+                            // What went with the old host starts again in place on this one.
+                            this.recover_lost(cx);
                         }
                         let new = sessions.iter().any(|info| !this.seen_sessions.contains(&(pid, info.id)));
                         if changed || reconnected || tick.is_multiple_of(SETTLE_EVERY) {
@@ -151,6 +156,8 @@ impl Shell {
                         if this.pick_up(sessions, false, cx) || new {
                             cx.notify();
                         }
+                        // A host of another build: swapped once nothing is working or asking.
+                        this.note_host_build(pid, stale, quiet, cx);
                     })
                     .is_err();
                 if gone {

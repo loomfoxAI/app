@@ -457,9 +457,11 @@ pub fn launch_agent(
     });
     // An agent that takes the first prompt as an argument gets it there; others get it typed in.
     let mut typed = None;
+    let mut prompt_arg = false;
     if let Some(prompt) = setup.prompt(prompt) {
         if loomfox_agents::catalog::takes_prompt(&spec) {
             spec.args.push(prompt);
+            prompt_arg = true;
         } else {
             typed = Some(prompt);
         }
@@ -506,6 +508,7 @@ pub fn launch_agent(
         company: Some(here.company.name.clone()),
         project: Some(project.id.clone()),
         task: task.as_ref().map(|item| item.key.clone()),
+        prompt_arg,
     };
     launch::record_start(&plan, &context)
         .map_err(|error| format!("Could not write {}: {error}", file.path.display()))?;

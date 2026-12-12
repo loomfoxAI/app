@@ -276,6 +276,16 @@ pub fn set_host_sessions(sessions: &[loomfox_host::Info]) -> bool {
     changed
 }
 
+/// The host started a program for `file` since its last list (a session started again in
+/// place): it runs, though that list doesn't say so yet.
+pub fn host_session_started(file: &std::path::Path) {
+    if let Ok(mut known) = HOST_SESSIONS.write()
+        && let Some(files) = known.as_mut()
+    {
+        files.insert(file);
+    }
+}
+
 /// The host didn't answer (it went away, or none can be reached): what it runs is unknown, not
 /// what it last said. Whether that changed anything.
 pub fn host_unknown() -> bool {
@@ -1014,7 +1024,7 @@ fn home(
         .collect();
     let open_sessions: Vec<SessionView> = every
         .iter()
-        .filter(|session| task_state::linked(session) && !session.exited && may_run(liveness(&session.file)))
+        .filter(|session| task_state::linked(session))
         .map(|session| {
             let facts = facts(session);
             let reported = reported.contains(session.file.as_path());
@@ -1035,8 +1045,8 @@ fn home(
     // over. One you closed is unlinked from its task: it never speaks for it.
     type Rank = (u8, u64, u64);
     let mut latest: HashMap<(String, String), (&usage::Session, Rank)> = HashMap::new();
-    // A program known gone is as good as ended: it never speaks for its task either.
-    for session in sessions.iter().filter(|session| task_state::linked(session) && liveness(&session.file) != Liveness::Gone) {
+    // One that ended by itself still speaks for its task, with its final state, until closed.
+    for session in sessions.iter().filter(|session| task_state::linked(session)) {
         let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
         let Some(status) = statuses.get(&key).filter(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) else {
             continue;
@@ -1077,6 +1087,7 @@ fn home(
             if tasked && over_before_move(&state, session.last, key.as_ref().and_then(|key| moved.get(key)).copied(), now) {
                 return None;
             }
+            let reachable = !session.exited && may_run(liveness(&session.file));
             shown(tasked, &state, now).then(|| RunView {
                 file: session.file.clone(),
                 worktree: session.worktree.clone(),
@@ -1088,8 +1099,9 @@ fn home(
                 project: session.project.clone(),
                 agent: session.agent.clone(),
                 started: session.started,
-                needs_you: face.needs_you,
-                reachable: !session.exited && may_run(liveness(&session.file)),
+                // Needs you lists no session whose program is gone: nothing there can answer.
+                needs_you: face.needs_you && reachable,
+                reachable,
                 state,
                 detail: session.detail.clone(),
                 status: tasked.then_some(task_status),
@@ -1210,6 +1222,20 @@ fn shown(tasked: bool, state: &TaskState, now: u64) -> bool {
     }
 }
 
+/// Whether no session is mid-turn or asking you something: the session host can be swapped
+/// for one of this build without cutting a turn short.
+pub fn quiet<'a>(states: impl IntoIterator<Item = &'a TaskState>) -> bool {
+    !states.into_iter().any(|state| matches!(state, TaskState::Working { .. } | TaskState::NeedsYou { .. }))
+}
+
+/// [`quiet`] over every company's runs and sessions.
+pub fn all_quiet(companies: &[CompanyView]) -> bool {
+    quiet(companies.iter().flat_map(|company| {
+        let home = &company.home;
+        home.runs.iter().map(|run| &run.state).chain(home.sessions.iter().map(|open| &open.state))
+    }))
+}
+
 /// Re-derives each listed run's state from what the last load read, the session host's latest
 /// word and the clock, reading no file: what only time changes ("No update in 1h") shows
 /// without a reload. True when a state changed or a run left the list.
@@ -1223,17 +1249,19 @@ pub fn rederive(companies: &mut [CompanyView]) -> bool {
             let liveness = liveness(&run.session.file);
             let facts = SessionFacts { session: &run.session, liveness, open_jobs: run.open_jobs.clone() };
             let state = task_state::derive(run.status.unwrap_or(TaskStatus::Doing), &[facts], app_started, now);
+            run.reachable = !run.session.exited && may_run(liveness);
             if state != run.state {
-                run.needs_you = state.face(now).needs_you;
                 run.state = state;
                 changed = true;
             }
-            run.reachable = !run.session.exited && may_run(liveness);
+            let needs_you = run.state.face(now).needs_you && run.reachable;
+            changed |= needs_you != run.needs_you;
+            run.needs_you = needs_you;
             shown(run.status.is_some(), &run.state, now)
         });
         changed |= company.home.runs.len() != before;
-        let before = company.home.sessions.len();
-        company.home.sessions.retain_mut(|open| {
+        // One whose program is gone keeps its final state until you close it.
+        for open in &mut company.home.sessions {
             let liveness = liveness(&open.session.file);
             let facts = SessionFacts { session: &open.session, liveness, open_jobs: open.open_jobs.clone() };
             let state = task_state::for_session(&facts, open.reported, app_started, now);
@@ -1241,9 +1269,7 @@ pub fn rederive(companies: &mut [CompanyView]) -> bool {
                 open.state = state;
                 changed = true;
             }
-            may_run(liveness)
-        });
-        changed |= company.home.sessions.len() != before;
+        }
     }
     changed
 }
@@ -1755,6 +1781,19 @@ mod tests {
 mod rederive_tests {
     use super::*;
 
+    /// A host of another build waits while any session is mid-turn or asking you something;
+    /// done, idle, ended or unreachable ones don't hold it.
+    #[test]
+    fn the_host_swap_waits_while_a_session_works_or_asks() {
+        let working = TaskState::Working { detail: None };
+        let asking = TaskState::NeedsYou { question: "Ship it?".into(), since: 0 };
+        let calm = [TaskState::Idle, TaskState::Done, TaskState::NoSession];
+        assert!(quiet(&calm));
+        assert!(quiet(&[]));
+        assert!(!quiet(calm.iter().chain([&working])));
+        assert!(!quiet(calm.iter().chain([&asking])));
+    }
+
     /// One liveness rule: the app's own terminals and the host's list, compared canonically (a
     /// root reached through a symlink is one root); no word from the host is Unknown only for a
     /// short grace, then Unreachable, and a question on such a session is not shown.
@@ -1882,10 +1921,14 @@ mod rederive_tests {
         std::fs::write(&file, format!("{start}\n{working}\n{exit}\n")).unwrap();
         let key = ("booking".to_string(), made.key.clone());
 
-        // Without the mark (a crash): it ended, so it is in no run and Needs you has nothing.
+        // Without the mark (a crash): it keeps its row and says it was interrupted, until you
+        // close it, but Needs you has nothing (nobody is left to answer).
         let before = super::load(Some(root.clone()));
-        assert!(before[0].home.runs.is_empty(), "{:?}", before[0].home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
-        assert!(!before[0].home.runs.iter().any(|run| run.needs_you));
+        let runs = &before[0].home.runs;
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(runs[0].state, TaskState::Interrupted { .. }), "{:?}", runs[0].state);
+        assert!(!runs[0].needs_you);
+        assert!(before[0].home.sessions.iter().any(|open| open.of_task(&key.0, &key.1)), "still linked to its task");
 
         // Closed (a tab's close): read on every load after.
         loomfox_core::run_end::end_session(&file, loomfox_core::run_end::How::Closed);
@@ -1909,12 +1952,12 @@ mod rederive_tests {
         assert!(!shells[0].home.sessions.iter().any(|open| open.of_task(&key.0, &key.1)));
     }
 
-    /// A session whose program died (the host lost it, or it was killed) with no tab open ends by
-    /// itself on one reconcile pass: its run ends "host lost" (and one with no run record gets
-    /// its exit line), it leaves its task, whose status stays Doing, Needs you has nothing for
-    /// it, and the activity log gets one line, once.
+    /// A session whose program died (the host lost it, or it was killed) ends on one reconcile
+    /// pass: its run ends "host lost" (and one with no run record gets its exit line). It keeps
+    /// its row, linked to its task (whose status stays Doing) with how it ended, until you close
+    /// it; Needs you has nothing for it, and the activity log gets one line, once.
     #[test]
-    fn a_dead_session_ends_itself_on_one_reconcile_pass() {
+    fn a_dead_session_ends_on_one_reconcile_pass_and_keeps_its_row() {
         use loomfox_core::task::{self, NewTask};
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("loomfox");
@@ -1966,8 +2009,9 @@ mod rederive_tests {
         let companies = super::load(Some(root.clone()));
         let home = &companies[0].home;
         // Needs you's questions are these runs' (`companies::needs`): none.
-        assert!(home.runs.is_empty(), "{:?}", home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
-        assert!(home.sessions.is_empty(), "no open session left");
+        assert!(!home.runs.iter().any(|run| run.needs_you), "{:?}", home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
+        assert_eq!(home.sessions.len(), 2, "both keep their rows until closed");
+        assert!(home.sessions.iter().all(|open| matches!(open.state, TaskState::Interrupted { .. })), "{:?}", home.sessions.iter().map(|open| &open.state).collect::<Vec<_>>());
         let row = companies[0].task_rows().find(|row| row.task.as_ref().is_some_and(|task| task.key == made.key)).unwrap();
         assert_eq!(row.task.as_ref().unwrap().status, TaskStatus::Doing, "its task is unchanged");
         // At most one informational line in the activity log (one per task and moment), never

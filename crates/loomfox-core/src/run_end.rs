@@ -69,16 +69,38 @@ impl How {
     }
 }
 
-/// A session file's exit line, if it has one: its code and how.
+/// A session file's exit line, if it has one: its code and how. One before a `resumed` line (its
+/// program started again in its place, [`reopen`]) doesn't count.
 pub fn exit_line(session_file: &Path) -> Option<(Option<i32>, Option<String>)> {
     let text = crate::read_regular(session_file)?;
-    text.lines().rev().find_map(|line| {
-        let value: serde_json::Value = serde_json::from_str(line).ok()?;
-        (value.get("event")?.as_str()? == "exit").then(|| {
-            let code = value.get("code").and_then(serde_json::Value::as_i64).and_then(|code| i32::try_from(code).ok());
-            (code, value.get("how").and_then(serde_json::Value::as_str).map(str::to_string))
-        })
-    })
+    for line in text.lines().rev() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        match value.get("event").and_then(serde_json::Value::as_str) {
+            Some("resumed") => return None,
+            Some("exit") => {
+                let code = value.get("code").and_then(serde_json::Value::as_i64).and_then(|code| i32::try_from(code).ok());
+                return Some((code, value.get("how").and_then(serde_json::Value::as_str).map(str::to_string)));
+            },
+            _ => {},
+        }
+    }
+    None
+}
+
+/// The run of the session in `session_file` goes on: its program went with the host and starts
+/// again in its place (the caller writes the `resumed` line). A run that ended with the host
+/// isn't over; one that ended any other way stays ended. The run, if it is one.
+pub fn reopen(session_file: &Path) -> Option<Run> {
+    let (_, mut run) = dispatch::by_session_file(session_file)?;
+    if run.ended.is_some() && run.ended_how.as_deref() == Some(How::HostLost.word()) {
+        run.ended = None;
+        run.ended_how = None;
+        run.owner = None;
+        if let Err(error) = dispatch::save(&run) {
+            eprintln!("loomfox: could not reopen dispatch {}: {error}", run.n);
+        }
+    }
+    Some(run)
 }
 
 /// Appends the exit line to a session file that has none. A file that doesn't exist isn't made.
@@ -205,6 +227,11 @@ impl LiveSet {
             Some(owner) if owner.by == "app" => self.app == Some(owner.pid),
             Some(owner) => owner.dir.as_deref().is_some_and(|dir| self.host.as_deref() == Some(dir)),
         }
+    }
+
+    /// A program started for `file` since the list was made.
+    pub fn insert(&mut self, file: &Path) {
+        self.files.insert(canonical(file));
     }
 
     pub fn contains(&self, file: &Path) -> bool {

@@ -161,6 +161,25 @@ pub struct Caps {
     pub prompt_arg: bool,
     /// How a folder Loomfox made is trusted up front, so the agent doesn't ask.
     pub folder_trust: FolderTrust,
+    /// How it picks up a conversation by its id again: what a session cut off with the host
+    /// is started with in its place.
+    pub resume: Resume,
+    /// The flag that sets the conversation's id at launch (Claude Code's `--session-id
+    /// <uuid>`), so it is known before it is needed. None: the id is the one the agent reports
+    /// (Codex's `thread-id`), if it reports one.
+    pub session_id_flag: Option<&'static str>,
+}
+
+/// How an agent resumes a conversation by its id. Only what its own `--help` or docs say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resume {
+    /// `{flag} <id>` with its other arguments (Claude Code's `--resume <id>`).
+    Flag(&'static str),
+    /// A subcommand first, then the id: `codex resume <id>`, its options after.
+    Subcommand(&'static str),
+    /// It can't: a session cut off with the host starts fresh in its place.
+    #[default]
+    None,
 }
 
 /// How a session's folder is trusted before the agent starts.
@@ -263,6 +282,10 @@ pub const CLAUDE: Caps = Caps {
     home: Some(CLAUDE_HOME),
     prompt_arg: true,
     folder_trust: FolderTrust::None,
+    // `claude --help`: "-r, --resume [value]  Resume a conversation by session ID" and
+    // "--session-id <uuid>  Use a specific session ID for the conversation".
+    resume: Resume::Flag("--resume"),
+    session_id_flag: Some("--session-id"),
 };
 
 /// Codex: `-m`, `-c developer_instructions`, `-c mcp_servers.…`, `codex exec`. Its read-only
@@ -280,6 +303,10 @@ pub const CODEX: Caps = Caps {
     home: Some(CODEX_HOME),
     prompt_arg: true,
     folder_trust: FolderTrust::CodexConfig,
+    // `codex resume --help`: "Resume a previous interactive session" by its id; the id is the
+    // `thread-id` its notify payload carries (no flag sets it at launch).
+    resume: Resume::Subcommand("resume"),
+    session_id_flag: None,
 };
 
 /// Gemini CLI (`gemini --help`, 0.72.0): `-m, --model`. No system-prompt or MCP flag (servers
@@ -289,11 +316,22 @@ pub const GEMINI: Caps = Caps { model_flag: Some("-m"), ..NONE };
 
 /// Cursor Agent (`cursor-agent --help`, 2026.01.23): `--model`. No system-prompt or MCP flag
 /// (servers only through `cursor-agent mcp`), so the first prompt, as Paperclip's cursor adapter.
-pub const CURSOR: Caps = Caps { model_flag: Some("--model"), ..NONE };
+/// `--resume [chatId]` resumes a chat; no flag sets its id, so one cut off starts fresh.
+pub const CURSOR: Caps = Caps { model_flag: Some("--model"), resume: Resume::Flag("--resume"), ..NONE };
 
 /// Grok (`grok --help`, 1.0.89): `-m, --model` and `--rules` ("Extra rules to append to the
 /// system prompt"). No MCP flag (servers only through `grok mcp`).
-pub const GROK: Caps = Caps { model_flag: Some("-m"), instructions: Instructions::AppendFlag("--rules"), ..NONE };
+/// `--resume <id>` resumes a session; no flag sets its id.
+pub const GROK: Caps = Caps { model_flag: Some("-m"), instructions: Instructions::AppendFlag("--rules"), resume: Resume::Flag("--resume"), ..NONE };
+
+/// Qwen Code (its docs and source): `--resume <id>`, and `--session-id` sets the id at launch.
+pub const QWEN: Caps = Caps { resume: Resume::Flag("--resume"), session_id_flag: Some("--session-id"), ..NONE };
+
+/// Devin CLI (`devin --help`): `--resume <id>`; the id is the `session_id` its hooks report.
+pub const DEVIN: Caps = Caps { resume: Resume::Flag("--resume"), ..NONE };
+
+/// Factory Droid (its docs): `--resume <id>`; no flag sets its id.
+pub const DROID: Caps = Caps { resume: Resume::Flag("--resume"), ..NONE };
 
 /// Nothing known: no flags; instructions with the first prompt.
 pub const NONE: Caps = Caps {
@@ -309,6 +347,8 @@ pub const NONE: Caps = Caps {
     home: None,
     prompt_arg: false,
     folder_trust: FolderTrust::None,
+    resume: Resume::None,
+    session_id_flag: None,
 };
 
 /// Devin cloud (`loomfox devin run "<task>"`): Loomfox's own command, which takes the task as

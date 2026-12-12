@@ -131,10 +131,15 @@ impl PanesUi {
     }
 }
 
+/// The saved-layout key of a terminal tab: its session file. Every terminal tab you haven't
+/// closed is kept by it, so an app that starts again shows it, or starts it again in its place
+/// when its program went with the host (`Shell::restore_saved`).
+pub(in crate::shell) const SESSION_KEY: &str = "session:";
+
 /// What keeps a tab's place across a relaunch: its session (terminals) or its file.
 pub(in crate::shell) fn tab_key(tab: &OpenTab, cx: &App) -> Option<String> {
     match &tab.tab {
-        Tab::Terminal(view) => view.read(cx).host_id().map(|id| format!("session:{id}")),
+        Tab::Terminal(view) => view.read(cx).session_path().map(|file| format!("{SESSION_KEY}{}", file.display())),
         Tab::Viewer(view) => Some(format!("file:{}", view.read(cx).path().display())),
         Tab::Markdown(view) => Some(format!("file:{}", view.read(cx).path().display())),
         _ => None,

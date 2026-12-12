@@ -54,6 +54,8 @@ pub struct Record {
     pub project: Option<String>,
     /// The task the tab works on: its number, or `old-{folder}`.
     pub task: Option<String>,
+    /// The agent's last argument is its first prompt.
+    pub prompt_arg: bool,
 }
 
 /// A tab's session file, followed for the statuses the agent's hooks append.
@@ -68,6 +70,20 @@ struct Session {
     mail_checked: Option<Instant>,
     watch: std::sync::Arc<std::sync::Mutex<loomfox_core::dispatch::MailWatch>>,
     checking: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A session file followed for its statuses.
+fn followed(path: PathBuf) -> Session {
+    Session {
+        tail: Tail::new(&path),
+        path,
+        reported: None,
+        detail: None,
+        waiting: 0,
+        mail_checked: None,
+        watch: Default::default(),
+        checking: Default::default(),
+    }
 }
 
 /// How often a tab looks at its agent's mailbox.
@@ -187,20 +203,12 @@ impl TerminalView {
             company: record.as_ref().and_then(|record| record.company.clone()),
             project: record.as_ref().and_then(|record| record.project.clone()),
             task: record.as_ref().and_then(|record| record.task.clone()),
+            prompt_arg: record.as_ref().is_some_and(|record| record.prompt_arg),
         };
         if let Err(error) = crate::host::launch::record_start(&plan, &context) {
             eprintln!("loomfox: could not write its session file: {error}");
         }
-        let session = session_path.clone().map(|path| Session {
-            tail: Tail::new(&path),
-            path,
-            reported: None,
-            detail: None,
-            waiting: 0,
-            mail_checked: None,
-            watch: Default::default(),
-            checking: Default::default(),
-        });
+        let session = session_path.clone().map(followed);
         // The session host keeps the program running past this app (quit, update); without
         // one, the tab runs it itself. The shell's meta (the row's folder and fox) gains what
         // runs and the session file.
@@ -280,21 +288,31 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = info.meta["name"].as_str().unwrap_or(&info.program).to_string();
-        let session = info.meta["session"].as_str().map(PathBuf::from).map(|path| Session {
-            tail: Tail::new(&path),
-            path,
-            reported: None,
-            detail: None,
-            waiting: 0,
-            mail_checked: None,
-            watch: Default::default(),
-            checking: Default::default(),
-        });
         let terminal = host.attach(info).map_err(|error| format!("Could not show {name}: {error}"));
+        Self::hosted(host, terminal, info, launch, mono, cx)
+    }
+
+    /// A tab for the session the host runs as `info`, shown by `terminal`.
+    pub fn hosted(
+        host: &std::sync::Arc<crate::host::client::Host>,
+        terminal: Result<Terminal, String>,
+        info: &crate::host::Info,
+        launch: Launch,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let name = info.meta["name"].as_str().unwrap_or(&info.program).to_string();
+        let session = info.meta["session"].as_str().map(PathBuf::from).map(followed);
         let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
         view.host_id = Some(info.id);
         view.host = Some(host.clone());
         view
+    }
+
+    /// A tab for a session whose program ended while no app showed it: no terminal, its final
+    /// state from its file, until you close it.
+    pub fn ended(file: PathBuf, launch: Launch, name: String, why: String, mono: SharedString, cx: &mut Context<Self>) -> Self {
+        Self::with_terminal(Err(why), launch, Some(followed(file)), name, mono, cx)
     }
 
     fn with_terminal(
@@ -461,7 +479,13 @@ impl TerminalView {
         self.terminal.as_ref().map(|terminal| terminal.snapshot().text())
     }
 
+    /// Its program went with the session host that ran it: a host that no longer answers.
+    pub fn lost_with_host(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_some()) && self.host.as_ref().is_some_and(|host| host.went_away())
+    }
+
     /// The session host's id for this tab's program, if the host runs it.
+    #[cfg(feature = "screenshot")]
     pub fn host_id(&self) -> Option<u64> {
         self.host_id
     }

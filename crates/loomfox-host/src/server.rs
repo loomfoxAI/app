@@ -306,7 +306,10 @@ fn serve(stream: Stream, state: Shared) {
 fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
     match frame.kind {
         kind::HELLO => {
-            let welcome = json!({ "version": VERSION, "pid": std::process::id() });
+            let mut welcome = json!({ "version": VERSION, "pid": std::process::id() });
+            if let Some(build) = crate::host_build() {
+                welcome["build"] = build.into();
+            }
             let _ = sender.send(Frame::json(kind::WELCOME, 0, &welcome));
         },
         kind::LIST => {
@@ -847,6 +850,8 @@ mod choice_tests {
             worktree: "/tmp".into(),
             task: None,
             cmd: agent.into(),
+            args: Vec::new(),
+            conversation: None,
         })
         .unwrap();
     }

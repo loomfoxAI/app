@@ -51,6 +51,11 @@ pub struct UiState {
     /// How each row's tabs are split into panes, by the row's folder (one pane isn't kept).
     #[serde(default)]
     pub layouts: BTreeMap<String, crate::panes::Saved>,
+    /// The session file of every terminal tab open, by its row's folder: the tabs you haven't
+    /// closed, which an app that starts again shows, or starts again in place when the session
+    /// host lost them.
+    #[serde(default)]
+    pub open_sessions: BTreeMap<String, Vec<String>>,
     /// Quick commands the user has seen and run, by project folder: each command whole, as
     /// [`crate::commands::Command::key`]. Kept here, not in the project, so a changed
     /// `commands.toml` can't approve itself.
