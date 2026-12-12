@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, SharedString};
+use gpui::{App, FontFeatures, SharedString};
 
 pub const SANS: &str = "Inter";
 /// The headlines' serif: Georgia, which ships with macOS; never bundled.
@@ -43,6 +43,16 @@ pub fn headline() -> &'static str {
     HEADLINE.get().copied().unwrap_or(SANS)
 }
 
+/// Inter's tabular figures (OpenType `tnum`): every digit as wide as the others, so numbers
+/// that change or stack (percentages, money, durations, counts, clock times) don't jitter.
+/// UI numbers use this in Inter; the code font is only for code-ish text.
+pub fn numeric() -> FontFeatures {
+    // One shared list: text styles are built many times a frame.
+    static TNUM: std::sync::LazyLock<FontFeatures> =
+        std::sync::LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
+    TNUM.clone()
+}
+
 /// IBM Plex Mono if the system has it, else the bundled JetBrains Mono.
 pub fn mono(cx: &App) -> SharedString {
     let found = MONO.get_or_init(|| {
@@ -50,4 +60,12 @@ pub fn mono(cx: &App) -> SharedString {
         if installed.iter().any(|name| name == PREFERRED_MONO) { PREFERRED_MONO } else { BUNDLED_MONO }
     });
     SharedString::new_static(found)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn numbers_use_tabular_figures() {
+        assert_eq!(super::numeric().tag_value_list(), [("tnum".to_string(), 1)]);
+    }
 }

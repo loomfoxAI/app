@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use gpui::{
-    AnyElement, Context, Entity, ExternalPaths, FontWeight, Hsla, Image, ImageFormat, ObjectFit, SharedString, Subscription,
+    AnyElement, Context, Entity, ExternalPaths, FontWeight, Hsla, Image, ImageFormat, ObjectFit, Subscription,
     Window, div, img, prelude::*, px, rgb,
 };
 use loomfox_core::bots::{self, Template};
@@ -346,7 +346,7 @@ fn ghost(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
 }
 
 /// A skill chip: a preset with an orange dot, a library skill dashed.
-fn chip(name: &str, preset: bool, mono: &SharedString) -> gpui::Div {
+fn chip(name: &str, preset: bool) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -357,7 +357,6 @@ fn chip(name: &str, preset: bool, mono: &SharedString) -> gpui::Div {
         .border_1()
         .border_color(gpui::rgb(0x3a3a3d))
         .when(!preset, |this| this.border_dashed().text_color(gpui::rgb(0xAAA9AD)))
-        .font_family(mono.clone())
         .text_xs()
         .when(preset, |this| this.child(div().size(px(6.0)).rounded_full().bg(brand::fox_orange())))
         .child(name.to_string())
@@ -504,7 +503,7 @@ impl Shell {
     pub(in crate::shell) fn hire_onboard(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let step = self.hire.onboard.step?;
         let (left, right) = match step {
-            Step::Goal => (self.onboard_goal_preview(theme, cx), self.onboard_goal(theme, cx)),
+            Step::Goal => (self.onboard_goal_preview(theme), self.onboard_goal(theme, cx)),
             Step::Face => (self.onboard_face_preview(theme, cx), self.onboard_face(theme, cx)),
         };
         let card = div()
@@ -575,8 +574,7 @@ impl Shell {
         )
     }
 
-    fn onboard_goal_preview(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono = crate::tokens::fonts::mono(cx);
+    fn onboard_goal_preview(&self, theme: &Theme) -> AnyElement {
         let title = |text: String| {
             div().text_size(px(28.0)).font_weight(FontWeight::BOLD).text_color(brand::cream()).text_center().child(text)
         };
@@ -604,8 +602,8 @@ impl Shell {
                 .into_any_element();
         };
         let library: Vec<String> = super::hire_page::library().into_iter().map(|skill| skill.name).collect();
-        let chips = t.skills.iter().map(|name| chip(name, true, &mono)).chain(
-            t.library.iter().filter(|name| library.contains(name)).map(|name| chip(name, false, &mono)),
+        let chips = t.skills.iter().map(|name| chip(name, true)).chain(
+            t.library.iter().filter(|name| library.contains(name)).map(|name| chip(name, false)),
         );
         div()
             .flex()
@@ -806,7 +804,6 @@ impl Shell {
     }
 
     fn onboard_face_preview(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono = crate::tokens::fonts::mono(cx);
         let Some(t) = self.onboard_template() else { return div().into_any_element() };
         let manager = if self.new_fox.reports_to == loomfox_core::fox::GOD {
             "you".to_string()
@@ -853,7 +850,7 @@ impl Shell {
                     .flex_wrap()
                     .justify_center()
                     .gap(px(6.0))
-                    .children(t.skills.iter().map(|name| chip(name, true, &mono)))
+                    .children(t.skills.iter().map(|name| chip(name, true)))
                     .child(
                         div().px(px(10.0)).py(px(3.0)).rounded_full().border_1().border_color(gpui::rgb(0x3a3a3d)).text_xs().child(agent),
                     ),

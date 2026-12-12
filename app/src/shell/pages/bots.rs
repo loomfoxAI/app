@@ -814,7 +814,7 @@ impl Shell {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .font_family(mono.clone())
+                    .font_features(crate::tokens::fonts::numeric())
                     .text_size(px(12.5))
                     .child(money(used))
                     .children(limit.map(|limit| div().text_color(brand::idle()).child(format!("/ {}", limit_money(limit))))),

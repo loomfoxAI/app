@@ -1694,7 +1694,7 @@ impl Shell {
         let optional = |text: &'static str| {
             div().flex().items_baseline().gap_1().child(label(text)).child(div().text_sm().text_color(theme.muted_foreground).child("optional"))
         };
-        let hint = |text: String| div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(text);
+        let hint = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
         let typed = clean_preview(&form.name.read(cx).text());
         let goal_name = form
             .goal
@@ -2435,7 +2435,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(about)),
+                    .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(about)),
             )
             .child(probed(
                 "ch-picture-reveal",
@@ -2662,7 +2662,7 @@ impl Shell {
                             .rounded_lg()
                             .border_1()
                             .border_color(theme.border)
-                            .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((n + 1).to_string()))
+                            .child(div().flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child((n + 1).to_string()))
                             .child(div().flex_1().min_w_0().text_sm().truncate().child(step.title.clone()))
                             .children(state.map(|glyph| {
                                 probed(
@@ -2986,7 +2986,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(line))
+                        .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(line))
                         .child(div().text_sm().line_height(px(21.0)).child(selectable_text::text(
                             &self.ch.select,
                             format!("answer-{}", answer.id),
@@ -3450,7 +3450,6 @@ impl Shell {
                 .flex()
                 .gap_1()
                 .text_xs()
-                .font_family(self.mono.clone())
                 .text_color(Glyph::Failed.color(theme))
                 .child("Not sent ·")
                 .child(probed(
@@ -3465,7 +3464,7 @@ impl Shell {
                 ))
                 .into_any_element()
         } else {
-            div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("Sending…").into_any_element()
+            div().text_xs().text_color(theme.muted_foreground).child("Sending…").into_any_element()
         };
         probed(
             place,
@@ -3486,7 +3485,7 @@ impl Shell {
                                 .items_baseline()
                                 .gap_2()
                                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.user_label()))
-                                .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("now")),
+                                .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child("now")),
                         )
                         .child(div().text_sm().line_height(px(21.0)).opacity(0.55).child({
                             let known: Vec<String> = company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
@@ -3707,8 +3706,8 @@ impl Shell {
                             .when(!you, |this| {
                                 this.child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI"))
                             })
-                            .children(session.map(|n| div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(format!("session {n}"))))
-                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(when))),
+                            .children(session.map(|n| div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(format!("session {n}"))))
+                            .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(clock(when))),
                     )
                     .child(div().text_sm().line_height(px(21.0)).child(selectable_text::text(
                         &self.ch.select,
@@ -3781,7 +3780,7 @@ impl Shell {
                 use crate::shell::pages::task_page::{LiveShown, live_shown};
                 live_shown(&crate::shell::organisms::home_work::row_state(company, task, now)) == LiveShown::Working
             });
-        let small = |text: String| div().flex_1().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let small = |text: String| div().flex_1().min_w_0().truncate().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(text);
         let live = run.map(|run| {
             let mut words = format!("Working for {}", crate::shell::templates::companies::elapsed(run.started, now));
             if let Some(detail) = run.detail.as_deref().map(str::trim).filter(|detail| !detail.is_empty()) {
@@ -3840,7 +3839,7 @@ impl Shell {
             .items_center()
             .gap_3()
             .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.to_string()))
-            .child(chat::card_text(task.title.clone(), Some(line), mono.clone(), theme))
+            .child(chat::card_text(task.title.clone(), Some(line), theme))
             .child(task_badge(company, task, format!("ch-task-{key}"), theme, cx))
             .child(probed(
                 format!("ch-task-open-{key}"),
@@ -3969,7 +3968,7 @@ impl Shell {
                             cx,
                         )),
                 )
-                .children(waits.map(|waits| div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(waits)))
+                .children(waits.map(|waits| div().text_xs().text_color(theme.muted_foreground).child(waits)))
                 .into_any_element(),
         ))
     }
@@ -4283,7 +4282,6 @@ impl Shell {
                         .border_t_1()
                         .border_color(theme.border)
                         .text_xs()
-                        .font_family(self.mono.clone())
                         .text_color(theme.muted_foreground)
                         .child(format!("↑↓ to pick · ↵ to mention · {what}")),
                 )
@@ -4529,7 +4527,7 @@ impl Shell {
                                 } else {
                                     "↵ to send · ⇧↵ new line · @ a bot to hand them work · / for your skills".into()
                                 };
-                                this.child(div().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(hint))
+                                this.child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(hint))
                             })
                             .child(div().flex_1())
                             .children(beside)

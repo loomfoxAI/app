@@ -5,7 +5,7 @@
 //! is off. Clicking a worker (or You) selects their step, or gives them a new one; "Add a step"
 //! picks anyone. The list shows the steps in order, and either list reorders by dragging.
 
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::fox::GOD;
 use loomfox_core::workflow::Who;
 
@@ -87,7 +87,7 @@ impl Render for BotDrag {
 }
 
 /// A step number in its circle; the selected step's is filled.
-pub(in crate::shell) fn step_number(n: usize, selected: bool, size: f32, mono: SharedString) -> Div {
+pub(in crate::shell) fn step_number(n: usize, selected: bool, size: f32) -> Div {
     div()
         .flex_none()
         .size(px(size))
@@ -98,7 +98,7 @@ pub(in crate::shell) fn step_number(n: usize, selected: bool, size: f32, mono: S
         .border_1()
         .border_color(brand::fox_orange())
         .bg(if selected { brand::fox_orange() } else { hex(0x2a1a10) })
-        .font_family(mono)
+        .font_features(crate::tokens::fonts::numeric())
         .text_size(px(size * 0.55))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(if selected { hex(0x1a1410) } else { brand::apricot() })
@@ -108,7 +108,6 @@ pub(in crate::shell) fn step_number(n: usize, selected: bool, size: f32, mono: S
 impl Shell {
     /// The left side: the view toggle, Show whole company, and the chart or the list.
     pub(in crate::shell) fn workflow_left(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let reading = !self.wf.draft.id.is_empty() && !self.wf.editing;
         let toggle = |id: &'static str, label: &'static str, on: bool, list: bool, cx: &mut Context<Self>| {
             probed(
@@ -164,7 +163,7 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(mono.clone())
+                    .font_features(crate::tokens::fonts::numeric())
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate()
@@ -222,7 +221,6 @@ impl Shell {
 
     fn wf_chart(&self, company: &CompanyView, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let draft = &self.wf.draft;
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let taking: Vec<&str> = draft.workers();
         let hired: Vec<_> = company.profiles.iter().filter(|fox| !fox.pending).collect();
         let shown: Vec<_> = hired.iter().filter(|fox| self.wf.whole_company || taking.contains(&fox.id.as_str())).copied().collect();
@@ -295,7 +293,7 @@ impl Shell {
         let state_on = |ix: usize, fox: Option<&str>| -> Option<&org_side::StepCell> {
             cells.as_ref().and_then(|cells| cells.get(ix)).filter(|cell| cell.fox.as_deref() == fox && cell.glyph != Glyph::Queued)
         };
-        let badges = |steps: &[usize], fox: Option<&str>, mono: SharedString| {
+        let badges = |steps: &[usize], fox: Option<&str>| {
             let size = BADGE * scale.max(0.8);
             // Drawn after the card (not in it) on an opaque disc, so the card's border never crosses a number.
             div().absolute().left(k(12.0)).top(k(-10.0)).flex().gap(px(6.0)).children(steps.iter().map(|ix| match state_on(*ix, fox) {
@@ -307,12 +305,12 @@ impl Shell {
                     .justify_center()
                     .rounded_full()
                     .bg(cell.glyph.color(theme))
-                    .font_family(mono.clone())
+                    .font_features(crate::tokens::fonts::numeric())
                     .text_size(px(size * 0.55))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hex(0x1a1410))
                     .child((ix + 1).to_string()),
-                None => step_number(ix + 1, !reading && Some(*ix) == self.wf.selected, size, mono.clone()),
+                None => step_number(ix + 1, !reading && Some(*ix) == self.wf.selected, size),
             }).map(|badge| div().flex_none().rounded_full().bg(hex(0x0b0b0c)).child(badge)))
         };
         // The card's line while a step of its is under way (or stopped there): that step's state.
@@ -366,7 +364,7 @@ impl Shell {
         let you_steps = numbers(&|who| *who == Who::You);
         let you_selected = !reading && selected_who.as_ref() == Some(&Who::You);
         let you_live = live_line(&you_steps, None);
-        let you_badges = badges(&you_steps, None, mono.clone());
+        let you_badges = badges(&you_steps, None);
         let you = div()
             .id("wf-you")
             .relative()
@@ -389,7 +387,7 @@ impl Shell {
                     .flex_col()
                     .min_w_0()
                     .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.user_label()))
-                    .child(div().font_family(mono.clone()).text_size(k(11.0)).text_color(you_live.as_ref().map(|(_, color)| *color).unwrap_or(theme.muted_foreground)).truncate().child(
+                    .child(div().text_size(k(11.0)).text_color(you_live.as_ref().map(|(_, color)| *color).unwrap_or(theme.muted_foreground)).truncate().child(
                         match &you_live {
                             Some((note, _)) => format!("you · {}", note.to_lowercase()),
                             None if you_steps.is_empty() => "you · approves".to_string(),
@@ -448,7 +446,6 @@ impl Shell {
                         .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(fox.name.clone()))
                         .child(
                             div()
-                                .font_family(mono.clone())
                                 .text_size(k(11.0))
                                 .text_color(match &live {
                                     Some((_, color)) => *color,
@@ -467,7 +464,7 @@ impl Shell {
                     .left(k(x))
                     .top(k(y))
                     .child(probed(format!("wf-node-{}", fox.id), node))
-                    .when(taking, |this| this.child(badges(&steps, Some(fox.id.as_str()), mono.clone())))
+                    .when(taking, |this| this.child(badges(&steps, Some(fox.id.as_str()))))
                     .into_any_element(),
             );
         }
@@ -546,7 +543,7 @@ impl Shell {
                     .child(div().w(px(22.0)).h(px(0.0)).border_t_2().border_dashed().border_color(brand::fox_orange()))
                     .child("will hand off"),
             )
-            .child(div().flex_none().h(px(32.0)).flex().items_center().gap_2().child(step_number(3, false, 16.0, mono.clone())).child("step number"));
+            .child(div().flex_none().h(px(32.0)).flex().items_center().gap_2().child(step_number(3, false, 16.0)).child("step number"));
 
         let zoom = self.wf_zoom(width, height, theme, cx);
         let canvas = div().id("wf-canvas").size_full().overflow_scroll().track_scroll(&self.wf.canvas_scroll).child(
@@ -683,7 +680,6 @@ impl Shell {
     /// The steps as a list, each with who does it and its rule; drag one to move it.
     fn wf_step_list(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let draft = &self.wf.draft;
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         if draft.steps.is_empty() {
             return div()
                 .flex_1()
@@ -715,7 +711,7 @@ impl Shell {
                     .on_drop(cx.listener(move |this, drag: &StepDrag, window, cx| this.wf_move_step(drag.ix, ix, window, cx)))
                     .drag_over::<BotDrag>(|style, _, _, _| style.border_color(brand::fox_orange()))
                     .on_drop(cx.listener(move |this, bot: &BotDrag, window, cx| this.wf_drop_bot(ix, &bot.id, window, cx)))
-                    .child(step_number(ix + 1, selected, 24.0, mono.clone()))
+                    .child(step_number(ix + 1, selected, 24.0))
                     .child(
                         div()
                             .flex_1()
@@ -733,7 +729,7 @@ impl Shell {
                             .when(!step.rule.trim().is_empty(), |this| {
                                 this.child(div().text_sm().text_color(theme.muted_foreground).line_clamp(2).child(step.rule.clone()))
                             })
-                            .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(then)),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(then)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.wf_select(ix, window, cx))),
             )

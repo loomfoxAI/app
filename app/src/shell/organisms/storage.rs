@@ -370,7 +370,7 @@ impl Shell {
                 div().h_full().flex_basis(gpui::relative(0.0)).flex_grow(*bytes as f32 / total as f32).bg(*color)
             }),
         );
-        let legend = div().flex().flex_wrap().gap_4().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).children(
+        let legend = div().flex().flex_wrap().gap_4().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).children(
             parts.iter().map(|(bytes, color, label)| {
                 div()
                     .flex()
@@ -432,11 +432,11 @@ impl Shell {
                 .child(review)
                 .child(biggest)
                 .child(again)
-                .child(div().ml_auto().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(measured))
+                .child(div().ml_auto().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(measured))
                 .into_any_element(),
         );
         if self.storage.review {
-            disk_rows.push(self.match_list(None, &mono, theme));
+            disk_rows.push(self.match_list(None, theme));
         }
         if self.storage.show_biggest {
             disk_rows.push(self.biggest_list(&mono, theme, cx));
@@ -477,7 +477,7 @@ impl Shell {
             (Rule::Inactive, "Clear inactive worktrees", "No commits, edits or task changes for"),
             (Rule::OwnUnchanged, "Clear your own unchanged worktrees", own_line.as_str()),
         ] {
-            rule_rows.push(self.rule_row(rule, title, line, &rules, &mono, theme, cx));
+            rule_rows.push(self.rule_row(rule, title, line, &rules, theme, cx));
         }
         rule_rows.push(self.workflow_row(&rules, &mono, theme, cx));
         let can_run = any_on && !self.storage.running;
@@ -612,9 +612,9 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .text_sm()
-                    .child(div().w(px(64.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
+                    .child(div().w(px(64.0)).flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(when))
                     .child(div().flex_1().min_w_0().child(line))
-                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(if outcome.outcome == "cleared" {
+                    .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(if outcome.outcome == "cleared" {
                         human_bytes(outcome.bytes)
                     } else {
                         String::new()
@@ -643,7 +643,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn rule_row(&self, rule: Rule, title: &str, line: &str, rules: &Rules, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn rule_row(&self, rule: Rule, title: &str, line: &str, rules: &Rules, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let key = rule.as_str();
         let on = rules.on(rule);
         let toggle = probed(
@@ -778,12 +778,12 @@ impl Shell {
                             .flex()
                             .gap_1()
                             .text_xs()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .child(if self.storage.measured.is_some() { matches } else { "Checking…".into() })
                             .when(show.is_some(), |this| this.child("·"))
                             .children(show),
                     )
-                    .when(showing, |this| this.child(self.match_list(Some(rule), mono, theme))),
+                    .when(showing, |this| this.child(self.match_list(Some(rule), theme))),
             )
             .into_any_element()
     }
@@ -869,7 +869,7 @@ impl Shell {
                             .flex()
                             .gap_1()
                             .text_xs()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .child(probed("storage-wf-matches", div().child(if self.storage.measured.is_some() { matches } else { "Checking…".into() })))
                             .when(show.is_some(), |this| this.child("·"))
                             .children(show),
@@ -898,7 +898,7 @@ impl Shell {
                 .gap_3()
                 .text_xs()
                 .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).child(name))
-                .child(div().flex_none().w(px(64.0)).font_family(mono.clone()).text_color(theme.muted_foreground).child(human_bytes(folder.bytes)))
+                .child(div().flex_none().w(px(64.0)).font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(human_bytes(folder.bytes)))
                 .child(probed(
                     format!("storage-biggest-reveal-{ix}"),
                     div()
@@ -914,7 +914,7 @@ impl Shell {
     }
 
     /// The worktrees `rule` fits (every one looked at, with None), each with why it is kept.
-    fn match_list(&self, rule: Option<Rule>, mono: &SharedString, theme: &Theme) -> AnyElement {
+    fn match_list(&self, rule: Option<Rule>, theme: &Theme) -> AnyElement {
         let rows: Vec<AnyElement> = self
             .storage
             .found
@@ -937,7 +937,7 @@ impl Shell {
                     .text_xs()
                     .child(div().flex_1().min_w_0().truncate().child(format!("{} · {name}", found.project_name)))
                     .child(div().flex_none().text_color(theme.muted_foreground).child(verdict))
-                    .child(div().flex_none().w(px(64.0)).font_family(mono.clone()).text_color(theme.muted_foreground).child(human_bytes(found.bytes)))
+                    .child(div().flex_none().w(px(64.0)).font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(human_bytes(found.bytes)))
                     .into_any_element()
             })
             .collect();

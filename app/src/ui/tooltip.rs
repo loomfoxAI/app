@@ -105,7 +105,7 @@ impl RenderOnce for Tooltip {
                     .offset(offset)
                     .snap_to_window_with_margin(px(8.0))
                     .child(animate_overlay(
-                        div()
+                        crate::ui::popover::ui_font(div())
                             .flex()
                             .items_center()
                             .gap(px(6.0))

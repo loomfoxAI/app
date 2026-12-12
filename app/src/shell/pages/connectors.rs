@@ -54,7 +54,7 @@ fn card(title: &'static str, line: Option<String>, control: Option<AnyElement>, 
 }
 
 /// A small upper-case status pill.
-fn pill(text: &'static str, color: Hsla, mono: &SharedString) -> Div {
+fn pill(text: &'static str, color: Hsla) -> Div {
     div()
         .flex_none()
         .px_2()
@@ -65,7 +65,6 @@ fn pill(text: &'static str, color: Hsla, mono: &SharedString) -> Div {
         .bg(color.opacity(0.1))
         .text_color(color)
         .text_size(px(10.0))
-        .font_family(mono.clone())
         .child(text)
 }
 
@@ -78,12 +77,11 @@ fn letters(name: &str) -> String {
     if capitals.chars().count() == 2 { capitals } else { name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase() }
 }
 
-fn tile(name: &str, mono: &SharedString, theme: &Theme) -> Div {
+fn tile(name: &str, theme: &Theme) -> Div {
     div()
         .flex_none()
         .w(px(28.0))
         .text_xs()
-        .font_family(mono.clone())
         .text_color(brand::apricot())
         .child(letters(name))
         .when(name.is_empty(), |this| this.text_color(theme.muted_foreground))
@@ -223,13 +221,12 @@ impl Shell {
     }
 
     pub(in crate::shell) fn company_connectors_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let header = div()
             .flex()
             .items_center()
             .gap_3()
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Connectors"))
-            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(company.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(company.name.clone()))
             .child(probed(
                 "connectors-add-mcp",
                 // The board's white pill; Close while the form is open.
@@ -264,8 +261,8 @@ impl Shell {
                 .flex()
                 .items_start()
                 .gap_4()
-                .child(div().flex_1().min_w_0().child(self.connectors_card(company, data, &mono, theme, cx)))
-                .child(div().flex_1().min_w_0().child(self.usage_card(company, data, &mono, theme, cx)))
+                .child(div().flex_1().min_w_0().child(self.connectors_card(company, data, theme, cx)))
+                .child(div().flex_1().min_w_0().child(self.usage_card(company, data, theme, cx)))
                 .into_any_element(),
             None => quiet("Loading…", theme),
         };
@@ -287,7 +284,7 @@ impl Shell {
 
     /// The company's own connectors, then its globe's: who has each, and for the globe's a switch
     /// for this company. Whether a server is signed in isn't something Loomfox can tell.
-    fn connectors_card(&self, company: &CompanyView, data: &ConnectorsData, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn connectors_card(&self, company: &CompanyView, data: &ConnectorsData, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (own, globe, shared) = (&data.own, &data.globe, &data.shared);
         let users = |id: &str| -> Vec<String> {
             company.profiles.iter().filter(|p| p.connectors.iter().any(|c| c == id)).map(|p| p.name.clone()).collect()
@@ -306,7 +303,7 @@ impl Shell {
                 .border_1()
                 .border_color(theme.border)
                 .bg(brand::panel())
-                .child(tile(name, mono, theme))
+                .child(tile(name, theme))
                 // Name, where it comes from and who has it, then its state, on one line.
                 .child(
                     div()
@@ -337,7 +334,7 @@ impl Shell {
         let mut rows = Vec::new();
         for (ix, connector) in own.iter().enumerate() {
             let has = users(&connector.id);
-            let count = if has.is_empty() { pill("no bot", theme.muted_foreground, mono) } else { pill("given", brand::success(), mono) };
+            let count = if has.is_empty() { pill("no bot", theme.muted_foreground) } else { pill("given", brand::success()) };
             let controls = vec![
                 count.into_any_element(),
                 ghost(format!("connectors-share-{ix}"), "Share", connector.id.clone(), worker::share_with_globe, cx),
@@ -351,7 +348,7 @@ impl Shell {
             let toggle = div()
                 .id(("connectors-shared", ix))
                 .cursor_pointer()
-                .child(if on { pill("switched on", brand::ready(), mono) } else { pill("off here", brand::fox_orange(), mono) })
+                .child(if on { pill("switched on", brand::ready()) } else { pill("off here", brand::fox_orange()) })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
                     this.ws_save("the connectors", cx, move |co, _| worker::set_shared(co, &id, !on));
@@ -369,7 +366,7 @@ impl Shell {
 
     /// Usage this month: each usable connector with a usage source, in its own unit, with a bar
     /// of used against used plus left, when it was read, and Refresh.
-    fn usage_card(&self, company: &CompanyView, data: &ConnectorsData, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn usage_card(&self, company: &CompanyView, data: &ConnectorsData, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let now = loomfox_core::time::now_secs();
         let users = |id: &str| -> Vec<String> {
             company.profiles.iter().filter(|p| p.connectors.iter().any(|c| c == id)).map(|p| p.name.clone()).collect()
@@ -386,7 +383,7 @@ impl Shell {
                     .flex()
                     .items_baseline()
                     .gap_1()
-                    .font_family(mono.clone())
+                    .font_features(crate::tokens::fonts::numeric())
                     .text_sm()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(amount(u.used)))
                     .child(div().text_color(theme.muted_foreground).child(match u.left {
@@ -435,7 +432,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(tile(&connector.name, mono, theme))
+                            .child(tile(&connector.name, theme))
                             .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(connector.name.clone()))
                             .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(who.join(", ")))
                             .child(div().ml_auto().flex_none().child(figures)),

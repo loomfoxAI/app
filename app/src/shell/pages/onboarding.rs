@@ -2339,7 +2339,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(agent.name.clone()))
-                    .child(div().truncate().text_xs().font_family(self.mono.clone()).text_color(sub.1).child(sub.0)),
+                    .child(div().truncate().text_xs().text_color(sub.1).child(sub.0)),
             )
             .children(action);
         div()
@@ -2481,7 +2481,7 @@ impl Shell {
                         .flex_col()
                         .gap(px(6.0))
                         .child(headline(&format!("Meet {name},"), &format!("your {role}.")))
-                        .child(div().text_xs().font_family(self.mono.clone()).text_color(brand::apricot()).child(format!(
+                        .child(div().text_xs().text_color(brand::apricot()).child(format!(
                             "{role} · reports to {} · runs on {agent_name}",
                             self.first_name(cx).unwrap_or_else(|| "you".into())
                         ))),
@@ -3045,7 +3045,7 @@ impl Shell {
                     rows.push(row(
                         crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 32.0),
                         fox.name.clone(),
-                        div().text_xs().font_family(self.mono.clone()).text_color(brand::apricot()).child(line).into_any_element(),
+                        div().text_xs().text_color(brand::apricot()).child(line).into_any_element(),
                     ));
                 }
             },

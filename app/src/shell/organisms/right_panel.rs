@@ -31,7 +31,7 @@ fn heading() -> Hsla {
 }
 
 /// A heading row: the tab's name on the left, a figure on the right.
-fn section_head(title: &str, right: Option<String>, mono: &SharedString, theme: &Theme) -> Div {
+fn section_head(title: &str, right: Option<String>, theme: &Theme) -> Div {
     div()
         .flex_none()
         .flex()
@@ -42,7 +42,7 @@ fn section_head(title: &str, right: Option<String>, mono: &SharedString, theme: 
         .child(div().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(heading()).child(title.to_string()))
         .child(div().flex_1())
         .when_some(right, |this, right| {
-            this.child(div().font_family(mono.clone()).text_size(px(12.0)).text_color(theme.muted_foreground).child(right))
+            this.child(div().font_features(crate::tokens::fonts::numeric()).text_size(px(12.0)).text_color(theme.muted_foreground).child(right))
         })
 }
 
@@ -135,7 +135,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(
-                section_head("Files", None, &self.mono, theme).child(
+                section_head("Files", None, theme).child(
                     div()
                         .id("files-search")
                         .cursor_pointer()
@@ -225,7 +225,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(section_head("Agents", right, &self.mono, theme))
+            .child(section_head("Agents", right, theme))
             .child(ScrollArea::new("agents-scroll").flex_1().min_h_0().child(div().px_3().pb_4().flex().flex_col().gap(px(8.0)).children(body)))
             .into_any_element()
     }
@@ -265,7 +265,7 @@ impl Shell {
                             .child(crate::shell::glyph_mark(glyph, 12.0, format!("agents-run-{ix}"), theme, cx))
                             .child(div().flex_1())
                             .when_some(spend, |this, spend| {
-                                this.child(div().font_family(self.mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(spend))
+                                this.child(div().font_features(crate::tokens::fonts::numeric()).text_size(px(11.5)).text_color(theme.muted_foreground).child(spend))
                             }),
                     )
                     .when(!place.is_empty(), |this| {
@@ -488,7 +488,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(section_head("Source control", right, &mono, theme))
+            .child(section_head("Source control", right, theme))
             .child(ScrollArea::new("sc-scroll").flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -566,7 +566,7 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(section_head("Checks", right, &self.mono, theme))
+            .child(section_head("Checks", right, theme))
             .child(ScrollArea::new("checks-scroll").flex_1().min_h_0().child(body))
             .into_any_element()
     }

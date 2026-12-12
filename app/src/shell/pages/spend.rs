@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, hsla, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, div, hsla, prelude::*, px, relative};
 use loomfox_core::usage::{self, MonthReport};
 
 use crate::data::{CompanyView, FoxView};
@@ -113,7 +113,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let home = &company.home;
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let picked = self.co.spend_month.as_ref().filter(|(path, ..)| *path == company.path);
         let (month, report) = match picked {
             Some((_, month, report)) => (month.clone(), report.as_ref()),
@@ -227,8 +226,8 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .gap_4()
-                            .child(daily_chart(report, current, today, budget, &mono, theme))
-                            .child(self.bot_table(report, &states, current, &mono, theme, cx)),
+                            .child(daily_chart(report, current, today, budget, theme))
+                            .child(self.bot_table(report, &states, current, theme, cx)),
                     )
                     .child(
                         div()
@@ -249,17 +248,15 @@ impl Shell {
                                     })
                                     .collect::<Vec<_>>(),
                                 "No project spend this month.",
-                                &mono,
                                 theme,
                             ))
-                            .child(share_card("By model", "spend-models", &report.by_model, "No priced model this month.", &mono, theme))
-                            .child(top_runs(company, report, &mono, theme)),
+                            .child(share_card("By model", "spend-models", &report.by_model, "No priced model this month.", theme))
+                            .child(top_runs(company, report, theme)),
                     ),
             )
             .child(
                 div()
                     .text_xs()
-                    .font_family(mono.clone())
                     .text_color(theme.muted_foreground)
                     .child("Costs come from the tokens each agent reports, at your provider's API rates. Plan usage (your Claude or Codex subscription) is separate."),
             );
@@ -530,7 +527,6 @@ impl Shell {
         report: &MonthReport,
         states: &[(&FoxView, WorkerState)],
         current: bool,
-        mono: &SharedString,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -573,7 +569,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .items_end()
-                .font_family(mono.clone())
+                .font_features(crate::tokens::fonts::numeric())
                 .child(div().text_sm().child(usd))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} tok", tokens_short(tokens))))
         };
@@ -625,7 +621,7 @@ impl Shell {
                         cell(44.0)
                             .flex()
                             .justify_end()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(spent.runs.to_string()),
@@ -669,7 +665,7 @@ impl Shell {
                         cell(44.0)
                             .flex()
                             .justify_end()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(spent.runs.to_string()),
@@ -693,7 +689,7 @@ impl Shell {
                         cell(44.0)
                             .flex()
                             .justify_end()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(report.yours.runs.to_string()),
@@ -720,7 +716,6 @@ fn daily_chart(
     current: bool,
     today: u32,
     budget: Option<f64>,
-    mono: &SharedString,
     theme: &Theme,
 ) -> AnyElement {
     let days = report.by_day.len() as u32;
@@ -746,7 +741,7 @@ fn daily_chart(
             div()
                 .flex_none()
                 .text_xs()
-                .font_family(mono.clone())
+                .font_features(crate::tokens::fonts::numeric())
                 .text_color(theme.muted_foreground)
                 .child(day_range(&report.month, today)),
         );
@@ -764,7 +759,7 @@ fn daily_chart(
         );
     } else {
         let label = |text: String| {
-            div().text_size(px(10.0)).font_family(mono.clone()).text_color(theme.muted_foreground).child(text)
+            div().text_size(px(10.0)).font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(text)
         };
         let gap = if shown.len() > 16 { px(3.0) } else { px(10.0) };
         let columns = shown.iter().enumerate().map(|(ix, usd)| {
@@ -830,7 +825,6 @@ fn share_card(
     probe: &'static str,
     rows: &[(String, f64)],
     empty: &'static str,
-    mono: &SharedString,
     theme: &Theme,
 ) -> AnyElement {
     let rows = shares(rows);
@@ -853,14 +847,14 @@ fn share_card(
                     .text_sm()
                     .child(div().flex_none().size(px(8.0)).rounded(px(2.0)).bg(share_color(ix)))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                    .child(div().flex_none().font_family(mono.clone()).child(cents(*usd)))
+                    .child(div().flex_none().font_features(crate::tokens::fonts::numeric()).child(cents(*usd)))
                     .child(
                         div()
                             .flex_none()
                             .w(px(36.0))
                             .flex()
                             .justify_end()
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .text_color(theme.muted_foreground)
                             .child(format!("{}%", (usd / total * 100.0).round() as u64)),
                     )
@@ -869,7 +863,7 @@ fn share_card(
     probed(probe, card.w_full()).into_any_element()
 }
 
-fn top_runs(company: &CompanyView, report: &MonthReport, mono: &SharedString, theme: &Theme) -> AnyElement {
+fn top_runs(company: &CompanyView, report: &MonthReport, theme: &Theme) -> AnyElement {
     let project_name = |id: &str| {
         company
             .projects
@@ -918,12 +912,11 @@ fn top_runs(company: &CompanyView, report: &MonthReport, mono: &SharedString, th
                         div()
                             .truncate()
                             .text_xs()
-                            .font_family(mono.clone())
                             .text_color(theme.muted_foreground)
                             .child(outcome)
                     }),
                 ))
-                .child(div().flex_none().font_family(mono.clone()).child(cents(run.usd)))
+                .child(div().flex_none().font_features(crate::tokens::fonts::numeric()).child(cents(run.usd)))
                 .into_any_element()
         })
         .collect();

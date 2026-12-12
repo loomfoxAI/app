@@ -233,7 +233,7 @@ fn section_card(theme: &Theme) -> gpui::Div {
 }
 
 /// A card's header row: its title, then a count in quiet mono ("Runs 3").
-fn card_head(title: &str, count: Option<String>, mono: &SharedString, theme: &Theme) -> gpui::Div {
+fn card_head(title: &str, count: Option<String>, theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -242,7 +242,7 @@ fn card_head(title: &str, count: Option<String>, mono: &SharedString, theme: &Th
         .py(px(10.0))
         .border_color(theme.border)
         .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
-        .children(count.map(|count| div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(count)))
+        .children(count.map(|count| div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(gpui::rgb(0x6f6e72)).child(count)))
 }
 
 /// The panel's This task line after the dollars: "· 3 runs · 11m" (no time before a run).
@@ -807,7 +807,7 @@ impl Shell {
             .child(state_badge(&state, "tp-state", theme, cx))
             .children(live)
             .children(goal.map(|goal| {
-                div().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("Goal: {}", goal.title))
+                div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("Goal: {}", goal.title))
             }))
             .child(div().flex_1());
         let made = match (&task.parent, &task.by) {
@@ -1173,7 +1173,7 @@ impl Shell {
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child("Sub-tasks"))
                     .when(!children.is_empty(), |this| {
                         this.child(
-                            div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!(
+                            div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(format!(
                                 "{children_done} of {}",
                                 children.len()
                             )),
@@ -1251,7 +1251,7 @@ impl Shell {
             .child(tab("Related".into(), TaskTab::Related, 2))
             .child(tab(browser_tab_label(browser_asks(company, data, now).len(), data.steps.len()).into(), TaskTab::Browser, 3));
         if self.tp.tab == TaskTab::Browser {
-            let browser = self.browser_tab(company, data, run, now, &mono, theme, cx);
+            let browser = self.browser_tab(company, data, run, now, theme, cx);
             let _ = window;
             return div()
                 .id("task-page")
@@ -1283,11 +1283,11 @@ impl Shell {
         }
         let body = match self.tp.tab {
             TaskTab::Chat => self.chat_tab(company, data, run, now, &mono, theme, cx),
-            TaskTab::Activity => self.activity_tab(company, data, now, &mono, theme, cx),
+            TaskTab::Activity => self.activity_tab(company, data, now, theme, cx),
             TaskTab::Related => self.related_tab(company, data, &mono, theme, cx),
             TaskTab::Browser => div().into_any_element(),
         };
-        let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, on_you, &mono, theme, cx));
+        let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, on_you, theme, cx));
 
         // The bar spans the column; under it the page scrolls, no wider than the board's 820.
         let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(top).child(
@@ -1514,7 +1514,7 @@ impl Shell {
                                     .items_baseline()
                                     .gap_2()
                                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name_of(&message.by)))
-                                    .child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(ago(when, now))),
+                                    .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(gpui::rgb(0x6f6e72)).child(ago(when, now))),
                             )
                             .child(div().text_sm().line_height(px(21.0)).child(message.text.clone())),
                     )
@@ -1612,7 +1612,7 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(format!("Run {} · {summary}", n + 1)))
-                            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!(
+                            .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(format!(
                                 "{who} · {} · {toks} · {cost}",
                                 duration(session.last.saturating_sub(session.started))
                             ))),
@@ -1639,7 +1639,7 @@ impl Shell {
                         .items_center()
                         .gap_2()
                         .text_xs()
-                        .font_family(mono.clone())
+                        .font_features(crate::tokens::fonts::numeric())
                         .child(probed(format!("tp-event-{ix}"), glyph_word(glyph, glyph.word(), format!("tp-event-{ix}"), theme, cx)))
                         .child(
                             div()
@@ -1675,7 +1675,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .text_xs()
-                    .font_family(mono.clone())
+                    .font_features(crate::tokens::fonts::numeric())
                     .text_color(theme.muted_foreground)
                     .child(div().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
                     .child(format!("{words} · {}", ago(when, now)))
@@ -1732,7 +1732,6 @@ impl Shell {
         company: &CompanyView,
         task: &Task,
         on_you: bool,
-        mono: &SharedString,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1786,7 +1785,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .child(menu)
-                    .child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(hint))
+                    .child(div().text_xs().text_color(gpui::rgb(0x6f6e72)).child(hint))
                     .child(div().flex_1())
                     .child(probed(
                         "tp-send",
@@ -1948,7 +1947,6 @@ impl Shell {
         company: &CompanyView,
         data: &TaskPageData,
         now: u64,
-        mono: &SharedString,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1981,7 +1979,7 @@ impl Shell {
                 .when(!first, |this| this.border_l_1().border_color(theme.border))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(label.to_string()))
                 .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).child(value))
-                .child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(line))
+                .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(gpui::rgb(0x6f6e72)).child(line))
         };
         let token_line = match (input, output, cached) {
             (Some(i), Some(o), Some(c)) => (tokens(i + o + c), format!("{} in · {} out · {} cached", tokens(i), tokens(o), tokens(c))),
@@ -2050,7 +2048,7 @@ impl Shell {
                     }))
                 })
                 .child(who_face)
-                .child(div().w(px(RUN_NO_W)).flex_none().text_xs().font_family(mono.clone()).child(format!("Run {}", n + 1)))
+                .child(div().w(px(RUN_NO_W)).flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).child(format!("Run {}", n + 1)))
                 .child(
                     div()
                         .flex_1()
@@ -2061,8 +2059,8 @@ impl Shell {
                         .child(div().flex_none().text_color(gpui::rgb(0x6f6e72)).child(format!("· {}", self.agent_label(&session.agent)))),
                 )
                 .child(div().min_w(px(RUN_STATUS_W)).flex_none().flex().text_xs().child(status))
-                .child(div().w(px(RUN_TIME_W)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(duration(length)))
-                .child(div().w(px(RUN_COST_W)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
+                .child(div().w(px(RUN_TIME_W)).flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(duration(length)))
+                .child(div().w(px(RUN_COST_W)).flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(cost))
                 .child(div().w(px(RUN_END_W)).flex_none().flex().justify_end().map(|this| match stop {
                     Some(live) => this.child(probed(
                         format!("tp-run-stop-{n}"),
@@ -2171,7 +2169,7 @@ impl Shell {
             .child(strip)
             .child(
                 section_card(theme)
-                    .child(card_head("Runs", Some(count.to_string()), mono, theme).when(count > 0, |this| this.border_b_1()))
+                    .child(card_head("Runs", Some(count.to_string()), theme).when(count > 0, |this| this.border_b_1()))
                     .children(run_rows)
                     .when(count == 0, |this| {
                         let empty = if runs.is_empty() { "No runs yet." } else { "No sessions on it." };
@@ -2180,7 +2178,7 @@ impl Shell {
             )
             .child(
                 section_card(theme)
-                    .child(card_head("History", None, mono, theme).border_b_1().child(div().flex_1()).children(filters))
+                    .child(card_head("History", None, theme).border_b_1().child(div().flex_1()).children(filters))
                     .child(
                         div()
                             .flex()
@@ -2195,7 +2193,7 @@ impl Shell {
                                     .gap(px(10.0))
                                     .py(px(7.0))
                                     .text_size(px(13.0))
-                                    .child(div().w(px(44.0)).flex_none().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(age(when, now)))
+                                    .child(div().w(px(44.0)).flex_none().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(gpui::rgb(0x6f6e72)).child(age(when, now)))
                                     .child(face(who.as_deref()))
                                     .child(div().flex_1().min_w_0().child(line))
                             }))
@@ -2258,7 +2256,7 @@ impl Shell {
         };
         // A card per list: its title and a count or a note in quiet mono, then its rows.
         let section = |title: &str, note: Option<String>, rows: Vec<AnyElement>| -> Option<AnyElement> {
-            (!rows.is_empty()).then(|| section_card(theme).child(card_head(title, note, mono, theme)).children(rows).into_any_element())
+            (!rows.is_empty()).then(|| section_card(theme).child(card_head(title, note, theme)).children(rows).into_any_element())
         };
         // Its own sub-tasks are on the page already, and a sub-task never holds its parent up.
         let own_sub = |task: &&&TaskRow| task.parent.as_deref() == Some(id.as_str());
@@ -2322,7 +2320,7 @@ impl Shell {
                         .hover(|this| this.bg(theme.accent))
                         .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(other.clone()))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).child(format!("{who}: “{text}”")))
-                        .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
+                        .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(when))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
                 )
             })
@@ -2354,7 +2352,7 @@ impl Shell {
                                 .min_w_0()
                                 .truncate()
                                 .text_sm()
-                                .child(div().font_family(mono.clone()).child(format!("{shown} also changed by {other} on branch {branch}"))),
+                                .child(div().child(format!("{shown} also changed by {other} on branch {branch}"))),
                         )
                         .child(div().text_xs().text_color(brand::apricot()).child("may conflict"))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
@@ -2416,7 +2414,6 @@ impl Shell {
                 .border_color(theme.border)
                 .bg(theme.background)
                 .text_xs()
-                .font_family(mono.clone())
                 .child(value)
         };
         let state = shown_state(company, self.shown_task_row(company), task.status, loomfox_core::time::now_secs());
@@ -2865,7 +2862,6 @@ impl Shell {
         data: &TaskPageData,
         run: Option<&crate::data::RunView>,
         now: u64,
-        mono: &SharedString,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3083,7 +3079,7 @@ impl Shell {
                         .id(("tp-step-approval", ix))
                         .flex_none()
                         .text_xs()
-                        .font_family(mono.clone())
+                        .font_features(crate::tokens::fonts::numeric())
                         .text_color(theme.muted_foreground)
                         .cursor_pointer()
                         .hover(|this| this.text_color(theme.foreground))
@@ -3121,7 +3117,7 @@ impl Shell {
                     .gap_2()
                     .pb_1()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Steps"))
-                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(data.steps.len().to_string())),
+                    .child(div().text_xs().font_features(crate::tokens::fonts::numeric()).text_color(theme.muted_foreground).child(data.steps.len().to_string())),
             )
             .children(steps)
             .when(data.steps.is_empty(), |this| this.child(quiet(&format!("No browser steps yet. When {them} browses for this task, each step shows here."), theme)))

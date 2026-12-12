@@ -77,7 +77,6 @@ fn capitalized(text: &str) -> String {
 impl Shell {
     /// The selected step: its title and rule, Who, and Then.
     pub(in crate::shell) fn wf_step_editor(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let draft = &self.wf.draft;
         let Some((ix, step)) = self.wf.selected.and_then(|ix| draft.steps.get(ix).map(|step| (ix, step))) else {
             return panel(theme)
@@ -121,7 +120,7 @@ impl Shell {
         let mut then_menu = DropdownMenu::new("wf-then-menu", self.wf.menu == Some("then"))
             .align(Align::Start)
             .width(px(280.0))
-            .trigger(trigger(then, theme).font_family(mono.clone()).text_xs().text_color(brand::apricot()))
+            .trigger(trigger(then, theme).text_xs().text_color(brand::apricot()))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.wf.menu = open.then_some("then");
                 cx.notify();
@@ -144,7 +143,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(step_number(ix + 1, true, 22.0, mono.clone()))
+                    .child(step_number(ix + 1, true, 22.0))
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).truncate().child(format!("Step {} · {}", ix + 1, who_label(&step.who, company))))
                     .child(probed(
                         "wf-remove-step",
@@ -184,7 +183,6 @@ impl Shell {
 
     /// Steps: each in order with who does it; click to select, drag to reorder.
     pub(in crate::shell) fn wf_steps_card(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let draft = &self.wf.draft;
         let rows: Vec<AnyElement> = draft.steps.iter().enumerate().map(|(ix, step)| {
             let selected = self.wf.selected == Some(ix);
@@ -212,7 +210,7 @@ impl Shell {
                     .child(
                         div()
                             .w(px(16.0))
-                            .font_family(mono.clone())
+                            .font_features(crate::tokens::fonts::numeric())
                             .text_sm()
                             .text_color(if selected { brand::fox_orange() } else { theme.muted_foreground })
                             .child((ix + 1).to_string()),
@@ -220,7 +218,6 @@ impl Shell {
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(step.title.clone()))
                     .child(
                         div()
-                            .font_family(mono.clone())
                             .text_xs()
                             .text_color(if step.who == Who::You { brand::fox_orange() } else { theme.muted_foreground })
                             .child(who_label(&step.who, company)),
@@ -244,7 +241,7 @@ impl Shell {
                     .py_3()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Steps"))
                     .child(div().flex_1())
-                    .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child("drag to reorder")),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("drag to reorder")),
             )
             .child({
                 // While the lead drafts it, placeholder steps; the drafted ones fade in.
