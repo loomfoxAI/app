@@ -931,11 +931,20 @@ none takes MCP servers on its command line (only its own `mcp` subcommand and se
 so a worker's connectors don't reach them. "Before the first prompt" means the worker's
 instructions are put ahead of the task prompt (typed in, or the prompt argument), as
 Paperclip's gemini and cursor adapters do; a tab opened without a prompt gets them typed in.
+The first prompt goes on the command line for agents with `prompt_arg` (Claude Code, Codex,
+Devin cloud) and is typed in for the others; `folder_trust` (Codex only) passes its trust
+override for a folder Loomfox made. Claude Agent Teams is `variant_of` Claude Code: it shares
+its logo and skills, and onboarding lists only Claude Code. A session at a choice says
+"<agent> is asking something" with the agent's name, a custom agent's from agents.toml.
 
 When a launch names no agent and the worker has none, `catalog::default_agent` picks: the last
 agent started (the app only), else the best recommended installed one (Claude Code, Codex,
 Gemini CLI, OpenCode, in that order: each spec's `recommended`), else the first installed.
-With none installed, the CLI, the host and the app say "No agent is installed…".
+With none installed, the CLI, the host and the app say "No agent is installed…". The login
+shell's PATH is read again after five minutes, and the host reads it again at once when it finds
+no agent, so an agent installed while the host is up is picked without a restart. A bot on an
+agent with no one-shot mode that is asked to draft (the CEO in Hire or New company, a
+workflow's lead) gets a message naming its agent and the ones to switch it to.
 
 Agent marks are each tool's own logo, used only to show which tool it is (files and sources in
 `app/assets/agents/SOURCES.md`; each logo is a trademark of its owner). One-colour marks from
@@ -1064,7 +1073,7 @@ Add MCP server button. Model tokens are on Spend.
 
 - ⌘T: a new terminal for the selected row (you or a fox).
 - ⌘⌥T: start the default agent, which is the last one started from the menu (this run only), else
-  Claude Code.
+  the best recommended installed one (`catalog::default_agent`).
 - ⌘W: close the current tab.
 - ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
 - ⌥⌘F: find a company in the rail.
@@ -1237,7 +1246,7 @@ address and title).
   connectors (no MCP flag); no other built-in's flags have been checked, so they get no model
   and their workers' instructions only with the first prompt. Skills in notes and dry runs need
   a run held to the company's folder, which only Claude Code has; Generate needs a one-shot mode
-  (Claude Code, Codex). `takes_prompt` and Codex's trust arguments are still keyed by agent id.
+  (Claude Code, Codex).
   - A tab run by the app itself (`Terminal::spawn`: one-off commands, or when the session host
     can't start) reads no OSC 7501: alacritty's loop reads that PTY directly. Claude Code there
     keeps its title glyphs, which the title fallback reads.

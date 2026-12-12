@@ -686,7 +686,7 @@ pub(crate) fn mark_choice(file: &Path, screen: &str) {
     let event = if choice && latest.is_none_or(|(status, _)| *status != loomfox_agents::SessionStatus::NeedsYou) {
         SessionEvent::Status {
             status: loomfox_agents::SessionStatus::NeedsYou,
-            detail: Some(crate::wake::asking_detail(agent.unwrap_or_default()).to_string()),
+            detail: Some(crate::wake::asking_detail(agent.unwrap_or_default(), file)),
         }
     } else if !choice && asking {
         // Back to what it was before it asked: Ready after a dialog that came at the end of a

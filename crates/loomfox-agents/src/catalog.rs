@@ -41,6 +41,9 @@ pub struct AgentSpec {
     pub caps: &'static Caps,
     /// Recommended, in this order (1 first), when it is installed; None: not recommended.
     pub recommended: Option<u8>,
+    /// The agent this one is a mode of (Claude Agent Teams: `claude`), sharing its program,
+    /// skills and logo. Onboarding lists only the agent itself.
+    pub variant_of: Option<&'static str>,
 }
 
 impl AgentSpec {
@@ -57,6 +60,7 @@ impl AgentSpec {
             enabled: true,
             caps: builtin_caps(id),
             recommended: recommended_rank(id),
+            variant_of: None,
         }
     }
 }
@@ -71,6 +75,7 @@ fn builtin_caps(id: &str) -> &'static Caps {
         "gemini" => &caps::GEMINI,
         "cursor-agent" => &caps::CURSOR,
         "grok" => &caps::GROK,
+        DEVIN_CLOUD => &caps::DEVIN_CLOUD,
         _ => &caps::NONE,
     }
 }
@@ -92,6 +97,7 @@ pub fn builtins() -> Vec<AgentSpec> {
     // https://code.claude.com/docs/en/agent-teams: "setting the
     // `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` environment variable to `1`".
     teams.env.push(("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".into(), "1".into()));
+    teams.variant_of = Some("claude");
     let builtin = AgentSpec::builtin;
     vec![
         builtin("claude", "Claude Code", "claude", Hooks::Claude),
@@ -125,9 +131,21 @@ fn devin_cloud() -> AgentSpec {
     spec
 }
 
-/// Whether the agent takes its first prompt as an argument; others get it typed in.
-pub fn takes_prompt(id: &str) -> bool {
-    matches!(id, "claude" | "codex" | DEVIN_CLOUD)
+/// Whether the agent takes its first prompt as an argument ([`Caps::prompt_arg`]); others get
+/// it typed in.
+pub fn takes_prompt(spec: &AgentSpec) -> bool {
+    spec.caps.prompt_arg
+}
+
+/// The agent `id` is a mode of ([`AgentSpec::variant_of`]), for a built-in.
+pub fn variant_of(id: &str) -> Option<&'static str> {
+    builtin_specs().iter().find(|spec| spec.id == id).and_then(|spec| spec.variant_of)
+}
+
+/// [`builtins`], made once: for lookups on every frame (logos).
+fn builtin_specs() -> &'static [AgentSpec] {
+    static SPECS: std::sync::OnceLock<Vec<AgentSpec>> = std::sync::OnceLock::new();
+    SPECS.get_or_init(builtins)
 }
 
 /// A program an install method needs that a fresh Mac may not have.
@@ -295,6 +313,7 @@ pub fn agents(file: &AgentsFile) -> Vec<AgentSpec> {
             install: None,
             caps: &caps::NONE,
             recommended: None,
+            variant_of: None,
         });
     }
     agents
@@ -334,15 +353,59 @@ pub fn no_agent_message(agents: &[AgentSpec]) -> String {
 
 /// A built-in agent's name by its id; the id itself for one the catalog doesn't know.
 pub fn name_of(id: &str) -> String {
-    builtins().into_iter().find(|spec| spec.id == id).map(|spec| spec.name).unwrap_or_else(|| id.to_string())
+    builtin_specs().iter().find(|spec| spec.id == id).map(|spec| spec.name.clone()).unwrap_or_else(|| id.to_string())
 }
 
-/// The PATH agents are looked up on: the login shell's ([`login_path`], read once per process),
-/// with `LOOMFOX_AGENT_PATH`'s folders first (stub agents, for tests and screenshots).
+/// How long a read of the login shell's PATH is used before it is read again, so an agent
+/// installed while a long-running process (the session host) is up is found.
+pub const LOGIN_PATH_FOR: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+static LOGIN: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// The PATH agents are looked up on: the login shell's ([`login_path`], read again after
+/// [`LOGIN_PATH_FOR`]), with `LOOMFOX_AGENT_PATH`'s folders first (stub agents, for tests and
+/// screenshots).
 pub fn agent_path() -> String {
-    static LOGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let login = LOGIN.get_or_init(|| login_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default()));
-    with_stubs(login, std::env::var("LOOMFOX_AGENT_PATH").ok().as_deref())
+    shared_login(false)
+}
+
+/// [`agent_path`] read from the login shell now: for an agent that wasn't found, which may have
+/// been installed since the last read.
+pub fn agent_path_fresh() -> String {
+    shared_login(true)
+}
+
+fn shared_login(fresh: bool) -> String {
+    let mut cache = LOGIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = cached_login(&mut cache, fresh, || login_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default()));
+    with_stubs(&path, std::env::var("LOOMFOX_AGENT_PATH").ok().as_deref())
+}
+
+/// The cached login PATH, or `read`'s when `fresh`, when there is none, or when it is older than
+/// [`LOGIN_PATH_FOR`].
+fn cached_login(cache: &mut Option<(String, std::time::Instant)>, fresh: bool, read: impl FnOnce() -> String) -> String {
+    match cache.as_ref() {
+        Some((path, at)) if !fresh && at.elapsed() < LOGIN_PATH_FOR => path.clone(),
+        _ => {
+            let path = read();
+            *cache = Some((path.clone(), std::time::Instant::now()));
+            path
+        },
+    }
+}
+
+/// Where each of `specs`' programs is on [`agent_path`]; read again from the login shell when
+/// `want` (an agent's command; None: any agent) isn't found there.
+pub fn detect_fresh(specs: &[AgentSpec], want: Option<&str>) -> HashMap<String, Option<PathBuf>> {
+    let found = detect(specs, &agent_path());
+    if missing(&found, want) { detect(specs, &agent_path_fresh()) } else { found }
+}
+
+fn missing(found: &HashMap<String, Option<PathBuf>>, want: Option<&str>) -> bool {
+    match want {
+        Some(command) => found.get(command).is_none_or(Option::is_none),
+        None => found.values().all(Option::is_none),
+    }
 }
 
 fn with_stubs(path: &str, stubs: Option<&str>) -> String {
@@ -534,6 +597,62 @@ mod tests {
             }
         }
         assert_eq!(posix_install_method("crush").and_then(|method| method.needs), Some(Needs::Homebrew));
+    }
+
+    #[test]
+    fn the_login_path_is_read_again_when_old_or_asked() {
+        let mut cache = None;
+        let mut reads = 0;
+        let mut read = |cache: &mut Option<(String, std::time::Instant)>, fresh: bool| {
+            cached_login(cache, fresh, || {
+                reads += 1;
+                format!("/bin:/read{reads}")
+            })
+        };
+        assert_eq!(read(&mut cache, false), "/bin:/read1");
+        assert_eq!(read(&mut cache, false), "/bin:/read1", "kept while recent");
+        assert_eq!(read(&mut cache, true), "/bin:/read2", "read again when asked");
+        if let Some(old) = std::time::Instant::now().checked_sub(LOGIN_PATH_FOR + std::time::Duration::from_secs(1)) {
+            cache.as_mut().unwrap().1 = old;
+            assert_eq!(read(&mut cache, false), "/bin:/read3", "read again when old");
+        }
+        // Reading again is for an agent that isn't there.
+        let found: HashMap<String, Option<PathBuf>> =
+            [("claude".to_string(), Some(PathBuf::from("/bin/claude"))), ("gemini".to_string(), None)].into();
+        assert!(!missing(&found, None));
+        assert!(!missing(&found, Some("claude")));
+        assert!(missing(&found, Some("gemini")));
+        assert!(missing(&found, Some("unknown")));
+        assert!(missing(&[("gemini".to_string(), None)].into(), None));
+    }
+
+    #[test]
+    fn launch_details_come_from_the_catalog() {
+        let specs = builtins();
+        let spec = |id: &str| specs.iter().find(|spec| spec.id == id).unwrap();
+        let prompted: Vec<&str> = specs.iter().filter(|spec| takes_prompt(spec)).map(|spec| spec.id.as_str()).collect();
+        assert_eq!(prompted, ["claude", "claude-teams", "codex", DEVIN_CLOUD]);
+        let trusted: Vec<&str> = specs
+            .iter()
+            .filter(|spec| spec.caps.folder_trust != loomfox_core::agents::FolderTrust::None)
+            .map(|spec| spec.id.as_str())
+            .collect();
+        assert_eq!(trusted, ["codex"]);
+        assert_eq!(spec("claude-teams").variant_of, Some("claude"));
+        assert_eq!(variant_of("claude-teams"), Some("claude"));
+        assert!(specs.iter().filter(|spec| spec.id != "claude-teams").all(|spec| spec.variant_of.is_none()));
+        // A custom agent: typed its prompt, no folder trust.
+        let mut file = AgentsFile::default();
+        file.upsert(loomfox_core::agents::AgentEntry {
+            id: "local".into(),
+            name: Some("Local LLM".into()),
+            command: Some("llm".into()),
+            args: vec![],
+            enabled: true,
+            model: None,
+        });
+        let custom = agents(&file).into_iter().find(|spec| spec.id == "local").unwrap();
+        assert!(!takes_prompt(&custom) && custom.caps.folder_trust == loomfox_core::agents::FolderTrust::None);
     }
 
     #[test]

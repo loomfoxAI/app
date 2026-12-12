@@ -20,13 +20,15 @@ enum Logo {
 }
 
 fn logo(id: &str) -> Option<Logo> {
+    // A mode of another agent wears that agent's logo.
+    let id = loomfox_agents::catalog::variant_of(id).unwrap_or(id);
     macro_rules! asset {
         ($file:literal) => {
             include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/agents/", $file))
         };
     }
     Some(match id {
-        "claude" | "claude-teams" => Logo::Mono(asset!("claude.svg"), 0xD97757),
+        "claude" => Logo::Mono(asset!("claude.svg"), 0xD97757),
         "codex" => Logo::Mono(asset!("codex.svg"), 0x000000),
         "gemini" => Logo::Mono(asset!("gemini.svg"), 0x8E75B2),
         "cursor-agent" => Logo::Mono(asset!("cursor-agent.svg"), 0x000000),
@@ -81,10 +83,10 @@ pub fn agent_mark(id: &str, name: &str, size: f32) -> Div {
             .child(img(image(bytes, format)).size(px(size)).rounded(px(size / 4.0)).object_fit(ObjectFit::Cover)),
         None => letter_tile(id, name, size),
     };
-    if id != "claude-teams" {
+    if loomfox_agents::catalog::variant_of(id).is_none() {
         return mark;
     }
-    // Agent Teams: the Claude mark with a small "team" badge.
+    // A mode of another agent (Agent Teams): that agent's mark with a small "team" badge.
     let badge = px((size * 0.42).max(7.0));
     div().flex_none().relative().child(mark).child(
         div()
