@@ -170,10 +170,12 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `channel` reads and writes `companies/{company}/channels/{name}/` (`channel.toml` and
   `messages.jsonl`):
   - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
-    `unmentioned`: `"lead"` (the default, left out of the file) sends your post that
-    @-mentions no one, outside a thread, to the channel's lead; `"called"` leaves it alone, so
-    bots act only when called. An old `"nobody"` reads as `"lead"`: the app used to write it
-    for every channel made before the company had a CEO, so those channels never answered.
+    `unmentioned`: `"everyone"` (the default, left out of the file) sends your post that
+    @-mentions no one, outside a thread, to every hired bot in `members` (`channel::everyone`;
+    the post records `to_all`, and each bot is told to answer only if it's theirs); `"lead"`
+    sends it to the channel's lead instead; `"called"` leaves it alone, so bots act only when
+    called. An old `"nobody"` reads as `"everyone"`: the app used to write it for every channel
+    made before the company had a CEO, so those channels never answered.
     The lead is `channel::pick_lead`, the one rule core, the composer and workflow chat share:
     the channel's project's `lead` when that is a hired bot, else your top bot (reporting to
     you, or to a bot that isn't there), a CEO first. Your reply in a thread that @-mentions
@@ -194,6 +196,50 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - Approvals asked in a channel (`channel` in the approval: `approval request --channel`,
+    `worker create --channel` from a bot, or by default the channel whose post woke the
+    asking run, `dispatch::for_session`) show in its stream at `created`, under the bot that
+    asked (`organisms/chat_cards.rs`, `stream_cards`): a hire as "Ivy · copywriter" with
+    reports to · runs on · budget, Details and Hire Ivy; any other kind with its title, first
+    summary line, Preview (the approval page) and Approve. Once decided the buttons give way to
+    a task-state badge (Hired, Approved, Declined, Sent back, Not now). An approved hire adds
+    "Ivy joined the team" from Loomfox at `decided_at` (never above its ask), with Profile and
+    Say hi (fills the box with `@Ivy `). Details opens the proposal at the right in place of
+    the channel's side panel: why the asker suggests it, reports to / runs on / budget, the
+    first paragraph of its SOUL.md with Open soul.md, skills, connectors, then Not now (snooze
+    a day, not decline: declining trashes the pending bot) and Hire. Nothing is shown that the
+    approval and the pending bot's folder don't hold.
+  - A connector ask (`loomfox connector request ID --access read|ask|write --why …` from a
+    bot; `Kind::Connector` with `[connector] id/fox/access`; only ids in the bundled connectors
+    list) shows as "Connect Notion · for Wren · asks before changing" with Not now (snooze) and
+    Connect. Connect is `approval::decide` Approved, which adds the connector to the company
+    from the list (or shares the globe's), gives it to the bot and sets its access level, the
+    same calls as the Connectors page and the bot's Connectors tab. Loomfox then posts "Notion
+    connected · by you · Wren, asks before changing" with Permissions (the bot's Connectors
+    tab). There is no OAuth step in Loomfox, so nothing is shown between Connect and connected.
+  - Skill changes (`loomfox worker skill add|remove BOT NAME…`, `loomfox company skill
+    add|remove NAME…`; `--copy` to copy instead of link, `--channel`) post with `skills: {to,
+    added, removed}` (`channel::skills_changed`) in the run's channel, by the bot whose session
+    it is (Loomfox for yours). The stream folds a run's changes (same `by` and `run`; without a
+    run, changes in a row) into one card at the first (`chat_cards::skill_groups`,
+    `merge_skill_changes`): "Skills added · 2 bots · 10 skills" with Done, a row per bot (the
+    company as "Company") with three chips, +N and the count, "N skills in the company
+    library", Open {first bot}'s Skills and Company library. Rows open that bot's Skills &
+    memories tab. `loomfox worker show` lists a bot's own skills with linked or copied.
+  - Budget warning: once a bot passes its budget's alert (`[budget] soft_alert_pct`, the
+    `budget_alert` that `note_budget_alerts` writes to the activity log, once a month), its DM
+    with you shows Loomfox's "Wren is at 80% of this month's budget · $48 of $60 · resets Jan
+    1" at the time of the alert, with Raise budget (the bot's Budget tab). `FoxView.budget_alert`
+    is this month's alert only: budgets run by calendar month, so last month's warning is gone
+    with the reset. The percent and amounts are the bot's budget now, not when it was posted.
+  - Run summary and Failed: a run a channel's post woke (`dispatch::Run.channel`) shows in that
+    channel once it ended (`loomfox done`, else its program exited), under its bot at that time
+    (`HomeView.channel_runs`, `data::channel_runs`; usage over every month through
+    `usage::with_usage`). Its word is the bot page's (`task_state::run_outcome`): "Done · Run 3
+    · 14m · 41k tokens · $0.62", with only what was recorded; the card opens the run on the
+    bot's Runs tab. A failed one reads "Run 12 failed · exit 1" with what its hooks last said
+    it was doing (else the same line) and Open log (the same run). No Retry: nothing re-runs a
+    dispatch.
   - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
     --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
     whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps
@@ -212,6 +258,18 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     in the channel's folder or its project's; a click shows it in its folder. A workflow that
     works in the channel lists its steps in the panel with where each stands in its latest run
     (Done, Working, waiting, …; nothing for a step not reached).
+  - Attaching (the attach-images and attach-preview boards): + picks files, a drop on the box
+    adds them, and ⌘V with a picture on the clipboard and no text saves it as
+    `pasted-….png` in the temp folder and adds it (`paste_picture`). Pictures the app can draw
+    (`is_image`: png, jpg, gif, webp, bmp; not HEIC) show as 88px thumbnails with their name
+    and ✕, then a dashed Add tile; other files stay chips. The line under the box says "3
+    images · 1 file · drop more or paste ⌘V". A thumbnail opens the preview over the channel
+    (and over notes): the name, "1 of 3 · 255 KB · 3024 × 4032" (`image_facts`: the file's
+    size and its header's dimensions), Replace (pick a file in its place), Remove, ✕ Esc, the
+    picture fit in 760×560 with ‹ › (← →), and the box's pictures to pick from. Sending is
+    unchanged: the files are copied into the channel's folder and the post names them. Not
+    built, as nothing backs them: upload progress (copying happens on send), a size limit and
+    Retry, Edit / Rotate / Crop, and alt text (a post has nowhere to keep it).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
     shows a card for each one the company has, under the first post in view that names it
     (a later "depends on ALX-11" shows no second card; `card_owners`). While the task's state
@@ -883,10 +941,22 @@ Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key 
 organization from its own environment and the key never lands in a file. A key in more than one
 organization needs `DEVIN_ORG_ID` set.
 
-**Connectors** (`pages/connectors.rs`) is the connectors list and an Add MCP server button. Model
-tokens are on Spend. The board's Usage this month card (each service in its own units, like
-Higgsfield credits) has no source: nothing records a service's credits or quota, and there is no
-`finance/usage.jsonl`, so the page leaves it out.
+**Connectors** (`pages/connectors.rs`) is the connectors list, Usage this month beside it, and an
+Add MCP server button. Model tokens are on Spend.
+
+- **Usage this month** lists each usable connector with a usage source
+  (`loomfox_core::connector_usage`), in its service's own unit: used, left, a bar of used against
+  used plus left, when it was read, and Refresh. A connector declares its source with
+  `usage = "higgsfield"` in its `[[connector]]` table; one whose id or list entry is `higgsfield`
+  needs none. Connectors without a source aren't listed; with none at all, the card says so.
+  - Higgsfield is read through its CLI, which keeps its own sign-in (no key passes through
+    Loomfox): `higgsfield account status --json` (`credits` left) and `higgsfield account
+    transactions --json` paged back to the month's start (used = credits out less refunds;
+    `grant`s aren't use). `LOOMFOX_HIGGSFIELD` names another program to run in its place.
+  - YouTube has no source: its API quota has no endpoint that reports use.
+  - Readings are cached, numbers only, in `companies/{c}/connectors/usage.json` by connector id
+    (`used`, `left`, `unit`, `period`, `checked`). Opening the page reads again any never read or
+    older than an hour, off the UI thread; a failed read shows on its row until Refresh.
 
 - **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
   bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
@@ -978,10 +1048,12 @@ The screenshot run also understands these variables:
   your notes' or a DM's box first, so `@` or `/` opens its picker. After the clicks,
   `LOOMFOX_SCREENSHOT_WAKING=piper,wren:thinking` shows those bots woken in the open channel or
   thread (starting up, or thinking for 12s) and `LOOMFOX_SCREENSHOT_PENDING=<text>` your post
-  sending there (`!<text>`: not sent); neither runs or posts anything. `skills:check` opens Skills and runs
+  sending there (`!<text>`: not sent); neither runs or posts anything. `LOOMFOX_SCREENSHOT_CHAT_BOTTOM=1`
+  closes the channel's side panel and scrolls its stream to the bottom before the clicks
+  (`=after`: after them). `skills:check` opens Skills and runs
   Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
   (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
-  and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself, as on every
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
   page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
@@ -998,7 +1070,8 @@ The screenshot run also understands these variables:
   - `wait:ms`;
   - `key:enter` presses a key where focus is (`shift-enter`, `escape`, gpui's syntax);
   - `list:prefix` prints the element names;
-  - `state` prints what is open;
+  - `state` prints what is open (`co_page=` is the Companies page, `bots=` the Bots page's
+    filter, grouping and search);
   - `expect:text` fails the run (exit code 2) unless the state contains `text`.
 
   Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
@@ -1011,7 +1084,10 @@ The screenshot run also understands these variables:
   rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `co-search`,
   `co-search-row-N`, `co-search-filter-{all|tasks|bots|messages|files|pages}`, `co-search-open`,
   `co-search-reply`, `co-search-code`, `co-search-give`, `co-search-give-row` and
-  `co-search-go-{inbox|home|bots}` for ⌘K's search inside a company (`state` prints
+  `co-search-go-{inbox|home|bots}` for ⌘K's search inside a company; on Bots (`workers`),
+  `bots-chip-N`, `bots-search`, `bots-group`, `bots-row-N`, `bots-message-N`, `bots-assign-N`,
+  `bots-more-N`, `bots-raise-N`, `bots-set-role-N`, `bots-task-N`, `bots-task-assign-N`, `bots-hire`
+  and `bots-org` (`state` prints
   `company_find=` as `Filter:row:"query":rows`, or `closed`). `state` prints `globe=`, `globe_menu=` and
   `new_globe=` (the step, or None).
 - `LOOMFOX_SCREENSHOT_NEW_GLOBE=<name>` opens New globe with that name typed in.
@@ -1136,8 +1212,8 @@ address and title).
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
   - Connectors: Loomfox can't tell whether a server's sign-in is done (the agent holds it), so a
-    row says which bots have it (given / no bot), not "connected". A service's own usage
-    (credits, quota) isn't recorded, so the page shows none. The buyer prices
+    row says which bots have it (given / no bot), not "connected". Usage this month covers only
+    services with a source (Higgsfield so far). The buyer prices
     (`finance/pricing.toml`) and the plan (`finance/subscription/plan.toml`) have no page now;
     `loomfox_core::finance` still reads them. Globe connectors are
     added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of

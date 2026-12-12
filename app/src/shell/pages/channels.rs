@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::SystemTime;
 
-use gpui::{Animation, AnimationExt, AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, img, prelude::*, px};
 use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post, Unmentioned};
 use loomfox_core::fox::GOD;
 use loomfox_core::orchestrate::{Sender, Sent};
@@ -218,9 +218,15 @@ pub(in crate::shell) struct ChannelUi {
     /// channel's folder and named in the post when it is sent.
     pub files: Vec<std::path::PathBuf>,
     pub reply_files: Vec<std::path::PathBuf>,
+    /// An attached image open in the preview over the channel: the thread's box (true) or the
+    /// composer, and its index among that box's files.
+    pub preview: Option<(bool, usize)>,
+    pub preview_focus: gpui::FocusHandle,
     pub reading: Vec<Reading>,
     pub sending: bool,
     pub pending: Option<Pending>,
+    /// The hire proposal whose Details is open beside the stream, by approval number.
+    pub proposal: Option<u32>,
     /// The stream's scroll and the thread's: they go to the bottom when your post or a bot
     /// you woke appears there.
     pub scroll: gpui::ScrollHandle,
@@ -273,9 +279,12 @@ impl ChannelUi {
             reply,
             files: Vec::new(),
             reply_files: Vec::new(),
+            preview: None,
+            preview_focus: cx.focus_handle(),
             reading: Vec::new(),
             sending: false,
             pending: None,
+            proposal: None,
             scroll: gpui::ScrollHandle::new(),
             thread_scroll: gpui::ScrollHandle::new(),
             link_menu: false,
@@ -467,6 +476,46 @@ fn attachable_name(name: &str) -> String {
     }
 }
 
+/// Whether an attached file shows as a picture (what the app can draw: no HEIC).
+fn is_image(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
+}
+
+/// "2.4 MB", "830 KB", "512 bytes".
+fn size_words(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
+    }
+}
+
+/// What the preview says of an image beside its name: "2.4 MB · 3024 × 4032", with only what
+/// its file tells.
+fn image_facts(path: &std::path::Path) -> String {
+    let mut facts = Vec::new();
+    if let Ok(meta) = std::fs::metadata(path) {
+        facts.push(size_words(meta.len()));
+    }
+    if let Ok(size) = imagesize::size(path) {
+        facts.push(format!("{} × {}", size.width, size.height));
+    }
+    facts.join(" · ")
+}
+
+/// A picture pasted into the box, saved as a file to attach like a picked one ("pasted-…png"
+/// in the temp folder; sending copies it into the channel's folder).
+fn save_pasted(image: &gpui::Image) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join("loomfox-pasted");
+    std::fs::create_dir_all(&dir).map_err(|error| format!("Couldn't keep the pasted picture: {error}"))?;
+    let stamp = loomfox_core::time::now_secs();
+    let path = dir.join(format!("pasted-{stamp}-{:x}.{}", image.id & 0xffff, image.format.extension()));
+    std::fs::write(&path, &image.bytes).map_err(|error| format!("Couldn't keep the pasted picture: {error}"))?;
+    Ok(path)
+}
+
 /// Copies `files` into `dir` (a channel's folder) under names a post can name, `-2`, `-3`…
 /// added when another file has the name; their names, in order.
 fn attach_into(dir: &std::path::Path, files: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
@@ -502,6 +551,24 @@ fn attach_into(dir: &std::path::Path, files: &[std::path::PathBuf]) -> Result<Ve
     }
     Ok(names)
 }
+
+/// The line under the box once files are attached: "4 images · 1 file · drop more or paste ⌘V".
+fn attached_words(files: &[std::path::PathBuf]) -> String {
+    let images = files.iter().filter(|file| is_image(file)).count();
+    let others = files.len() - images;
+    let mut parts = Vec::new();
+    if images > 0 {
+        parts.push(format!("{images} {}", if images == 1 { "image" } else { "images" }));
+    }
+    if others > 0 {
+        parts.push(format!("{others} {}", if others == 1 { "file" } else { "files" }));
+    }
+    parts.push("drop more or paste ⌘V".into());
+    parts.join(" · ")
+}
+
+/// The box the preview fits a picture in (width, height): it shows whole, at most this big.
+const PREVIEW_SIZE: (f32, f32) = (760.0, 560.0);
 
 /// Your notes' key: no channel can be called this (names are letters, digits and dashes).
 const NOTES: &str = ":notes";
@@ -771,6 +838,11 @@ impl Shell {
         }
         let keys = &event.keystroke;
         let key = keys.key.as_str();
+        // A picture on the clipboard (and no text, which the box pastes itself) attaches.
+        if key == "v" && keys.modifiers.secondary(cx) && input.read(cx).is_focused(window) && self.paste_picture(in_thread, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
             if input.read(cx).is_focused(window) {
                 cx.stop_propagation();
@@ -822,6 +894,312 @@ impl Shell {
             cx.stop_propagation();
             self.send_channel_post(in_thread, window, cx);
         }
+    }
+
+    /// Adds `paths` to the composer's files (or the thread's box), each once.
+    fn add_attachments(&mut self, in_thread: bool, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let files = if in_thread { &mut self.ch.reply_files } else { &mut self.ch.files };
+        for path in paths.into_iter().filter(|path| path.is_file()) {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        cx.notify();
+    }
+
+    /// ⌘V with a picture on the clipboard and no text: it attaches. Whether it did.
+    fn paste_picture(&mut self, in_thread: bool, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else { return false };
+        if item.text().is_some() {
+            return false;
+        }
+        let Some(image) = item.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some(image.clone()),
+            _ => None,
+        }) else {
+            return false;
+        };
+        match save_pasted(&image) {
+            Ok(path) => self.add_attachments(in_thread, vec![path], cx),
+            Err(error) => {
+                self.ch.notice = Some(error);
+                cx.notify();
+            },
+        }
+        true
+    }
+
+    /// An attached picture in the box: its thumbnail and name, ✕ to take it out; a click (or
+    /// Preview, on hover) opens it larger.
+    fn image_tile(&self, in_thread: bool, ix: usize, file: &std::path::Path, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let place = if in_thread { "ch-thread" } else { "ch" };
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let group = SharedString::from(format!("{place}-image-{ix}"));
+        // ✕ sits inside the picture's corner, above the hover shade.
+        let remove = div()
+            .absolute()
+            .top(px(5.0))
+            .right(px(5.0))
+            .child(probed(
+                format!("{place}-file-{ix}"),
+                div()
+                    .id((if in_thread { "ch-thread-file" } else { "ch-file" }, ix))
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(brand::ink().opacity(0.7))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(brand::ink()))
+                    .child(icon(crate::tokens::icons::X).size(px(11.0)).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.remove_attachment(in_thread, ix, cx);
+                    })),
+            ));
+        let picture = div()
+            .id((if in_thread { "ch-thread-image" } else { "ch-image" }, ix))
+            .group(group.clone())
+            .relative()
+            .size(px(88.0))
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.open_preview(in_thread, ix, window, cx)))
+            .child(img(file.to_path_buf()).size(px(88.0)).object_fit(gpui::ObjectFit::Cover))
+            // On hover the picture dims under a shade that says Preview; no border.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(brand::ink().opacity(0.55))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .opacity(0.0)
+                    .group_hover(group, |this| this.opacity(1.0))
+                    .child("Preview"),
+            )
+            .child(remove);
+        probed(
+            format!("{place}-image-{ix}"),
+            div()
+                .w(px(88.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(picture)
+                .child(div().w_full().truncate().text_xs().text_color(theme.muted_foreground).child(name)),
+        )
+    }
+
+    /// Takes file `ix` out of the composer (or the thread's box), and out of the preview.
+    fn remove_attachment(&mut self, in_thread: bool, ix: usize, cx: &mut Context<Self>) {
+        let files = if in_thread { &mut self.ch.reply_files } else { &mut self.ch.files };
+        if ix < files.len() {
+            files.remove(ix);
+        }
+        let left: Vec<usize> = files.iter().enumerate().filter(|(_, file)| is_image(file)).map(|(ix, _)| ix).collect();
+        if let Some((box_thread, open)) = self.ch.preview
+            && box_thread == in_thread
+        {
+            // The next picture, else the one before, else none left to show.
+            self.ch.preview = left.iter().find(|n| **n >= open.min(ix)).or(left.last()).map(|n| (in_thread, *n));
+        }
+        cx.notify();
+    }
+
+    fn open_preview(&mut self, in_thread: bool, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ch.preview = Some((in_thread, ix));
+        window.focus(&self.ch.preview_focus, cx);
+        cx.notify();
+    }
+
+    /// The preview's next (or previous) picture, round the end.
+    fn step_preview(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((in_thread, open)) = self.ch.preview else { return };
+        let files = if in_thread { &self.ch.reply_files } else { &self.ch.files };
+        let shown: Vec<usize> = files.iter().enumerate().filter(|(_, file)| is_image(file)).map(|(ix, _)| ix).collect();
+        let Some(at) = shown.iter().position(|ix| *ix == open) else { return };
+        let next = if forward { (at + 1) % shown.len() } else { (at + shown.len() - 1) % shown.len() };
+        self.ch.preview = Some((in_thread, shown[next]));
+        cx.notify();
+    }
+
+    /// Replace in the preview: pick another file in its place.
+    fn replace_attachment(&mut self, in_thread: bool, ix: usize, cx: &mut Context<Self>) {
+        #[cfg(feature = "screenshot")]
+        if let Some(paths) = std::env::var_os("LOOMFOX_PICK_FILES") {
+            if let Some(path) = std::env::split_paths(&paths).find(|path| !path.as_os_str().is_empty()) {
+                self.put_attachment(in_thread, ix, path, cx);
+            }
+            return;
+        }
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Replace".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| this.put_attachment(in_thread, ix, path, cx));
+        })
+        .detach();
+    }
+
+    fn put_attachment(&mut self, in_thread: bool, ix: usize, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let files = if in_thread { &mut self.ch.reply_files } else { &mut self.ch.files };
+        if ix < files.len() && !files.contains(&path) {
+            files[ix] = path;
+            // Replaced by something that isn't a picture: nothing left here to preview.
+            if !is_image(&files[ix]) {
+                self.ch.preview = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The attached picture open over the channel (the attach-preview board): its name, which
+    /// of the box's pictures it is with its size, Replace, Remove and Close (Esc); the picture
+    /// with ‹ › (← →); the box's pictures below to pick another.
+    fn attach_preview(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (in_thread, open) = self.ch.preview?;
+        let files = if in_thread { &self.ch.reply_files } else { &self.ch.files };
+        let file = files.get(open).filter(|file| is_image(file))?.clone();
+        let shown: Vec<usize> = files.iter().enumerate().filter(|(_, file)| is_image(file)).map(|(ix, _)| ix).collect();
+        let at = shown.iter().position(|ix| *ix == open)? + 1;
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let facts = image_facts(&file);
+        let line = if facts.is_empty() { format!("{at} of {}", shown.len()) } else { format!("{at} of {} · {facts}", shown.len()) };
+        let button = |id: &'static str, label: &'static str| Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full();
+        let nav = |id: &'static str, glyph: &'static str, forward: bool| {
+            probed(
+                id,
+                div()
+                    .id(id)
+                    .flex_none()
+                    .size(px(40.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .text_lg()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.accent))
+                    .child(glyph)
+                    .on_click(cx.listener(move |this, _, _, cx| this.step_preview(forward, cx))),
+            )
+        };
+        let many = shown.len() > 1;
+        let strip: Vec<AnyElement> = shown
+            .iter()
+            .map(|ix| {
+                let ix = *ix;
+                let on = ix == open;
+                probed(
+                    format!("ch-preview-pick-{ix}"),
+                    div()
+                        .id(("ch-preview-pick", ix))
+                        .size(px(56.0))
+                        .rounded(px(8.0))
+                        .border_2()
+                        .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                        .when(!on, |this| this.opacity(0.55))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ch.preview = Some((in_thread, ix));
+                            cx.notify();
+                        }))
+                        .child(div().size(px(52.0)).rounded(px(6.0)).overflow_hidden().child(img(files[ix].clone()).size(px(52.0)).object_fit(gpui::ObjectFit::Cover))),
+                )
+            })
+            .collect();
+        Some(
+            div()
+                .id("ch-preview")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&self.ch.preview_focus)
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                    "escape" => {
+                        this.ch.preview = None;
+                        cx.notify();
+                    },
+                    "left" => this.step_preview(false, cx),
+                    "right" => this.step_preview(true, cx),
+                    _ => {},
+                }))
+                .bg(theme.background)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_5()
+                        .py_3p5()
+                        .text_sm()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                        .child(div().text_color(theme.muted_foreground).child(line))
+                        .child(div().flex_1())
+                        .child(probed("ch-preview-replace", button("ch-preview-replace", "Replace").on_click(cx.listener(move |this, _, _, cx| this.replace_attachment(in_thread, open, cx)))))
+                        .child(probed(
+                            "ch-preview-remove",
+                            div()
+                                .id("ch-preview-remove")
+                                .px_3()
+                                .py_1()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(brand::failed().opacity(0.5))
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(brand::failed())
+                                .cursor_pointer()
+                                .hover(|this| this.bg(brand::failed().opacity(0.12)))
+                                .child("Remove")
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(in_thread, open, cx))),
+                        ))
+                        .child(probed(
+                            "ch-preview-close",
+                            button("ch-preview-close", "✕ Esc").on_click(cx.listener(|this, _, _, cx| {
+                                this.ch.preview = None;
+                                cx.notify();
+                            })),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_6()
+                        .px_6()
+                        .when(many, |this| this.child(nav("ch-preview-prev", "‹", false)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .overflow_hidden()
+                                .child(img(file).w(px(PREVIEW_SIZE.0)).h(px(PREVIEW_SIZE.1)).object_fit(gpui::ObjectFit::Contain)),
+                        )
+                        .when(many, |this| this.child(nav("ch-preview-next", "›", true))),
+                )
+                .child(div().flex().justify_center().gap_2().p_3p5().children(strip))
+                .into_any_element(),
+        )
     }
 
     /// + in the composer: pick files to send with the post.
@@ -1008,6 +1386,9 @@ impl Shell {
                     Outcome::Sent(_) => {},
                 }
             }
+            // A post to every bot can fail the same way for each: say it once.
+            let mut seen = std::collections::HashSet::new();
+            failed.retain(|line| seen.insert(line.clone()));
             Ok((key, posted.post, woke, failed, busy))
         });
         cx.spawn(async move |this, cx| {
@@ -1025,6 +1406,7 @@ impl Shell {
                         if let Some(input) = &clear {
                             input.update(cx, |input, cx| input.prefill("", cx));
                             this.ch.also = false;
+                            crate::platform::play_sent_sound();
                         }
                         let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
                         for (worker, n) in woke {
@@ -1184,7 +1566,7 @@ impl Shell {
             members,
             goal_menu: false,
             project_menu: false,
-            unmentioned: Unmentioned::Lead,
+            unmentioned: Unmentioned::Everyone,
             task_updates: false,
             error: None,
         });
@@ -1416,6 +1798,7 @@ impl Shell {
             .flex_col()
             .gap_1p5()
             .child(label("When nobody is @-mentioned"))
+            .child(radio("nch-everyone", form.unmentioned == Unmentioned::Everyone, None, "Every bot in the channel gets it".into(), Unmentioned::Everyone, cx))
             .child(radio("nch-nobody", form.unmentioned == Unmentioned::Nobody, None, "Nobody answers. Bots only act when called.".into(), Unmentioned::Nobody, cx));
         // The lead is picked when you post (see `channel::pick_lead`), so this choice is there
         // before anyone is hired.
@@ -1702,12 +2085,49 @@ impl Shell {
         let mut body: Vec<AnyElement> = Vec::new();
         let mut last_day = String::new();
         let owners = card_owners(posts.iter().filter(|post| post.in_channel()));
+        // A run's skill changes: one card, where its first change was recorded.
+        let (skill_cards, skill_folded) = crate::shell::organisms::chat_cards::skill_groups(posts);
+        // Approvals filed here sit among the posts at their own times.
+        let mut cards = crate::shell::organisms::chat_cards::stream_cards(&company.home.approvals, &company.home.channel_runs, &item.name).into_iter().peekable();
+        let mut card_rows = |before: Option<u64>, body: &mut Vec<AnyElement>, last_day: &mut String, cx: &mut Context<Self>| {
+            while let Some((at, card)) = cards.next_if(|(at, _)| before.is_none_or(|before| *at <= before)) {
+                let day = crate::shell::organisms::home_work::day_word(at, now);
+                if day != *last_day {
+                    body.push(day_divider(&day, theme));
+                    *last_day = day;
+                }
+                use crate::shell::organisms::chat_cards::StreamCard;
+                let n = match card {
+                    StreamCard::RunEnded(n) => {
+                        if let Some(run) = company.home.channel_runs.iter().find(|run| run.n == n) {
+                            body.push(self.run_post(company, run, theme, cx));
+                        }
+                        continue;
+                    },
+                    StreamCard::Ask(n) | StreamCard::Granted(n) => n,
+                };
+                let Some(ask) = company.home.approvals.iter().find(|ask| ask.n == n) else { continue };
+                match card {
+                    StreamCard::Ask(_) => body.push(self.approval_post(company, ask, now, theme, cx)),
+                    StreamCard::Granted(_) => body.extend(self.granted_post(company, ask, theme, cx)),
+                    StreamCard::RunEnded(_) => {},
+                }
+            }
+        };
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.in_channel()) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+            card_rows(Some(when), &mut body, &mut last_day, cx);
+            if skill_folded.contains(&post.id) {
+                continue;
+            }
             let day = crate::shell::organisms::home_work::day_word(when, now);
             if day != last_day {
                 body.push(day_divider(&day, theme));
                 last_day = day;
+            }
+            if let Some(changes) = skill_cards.get(&post.id) {
+                body.push(self.skills_post(company, post, changes, theme, cx));
+                continue;
             }
             let root = post.thread.clone().unwrap_or_else(|| post.id.clone());
             let thread = if post.thread.is_some() { Vec::new() } else { replies(&post.id) };
@@ -1799,13 +2219,13 @@ impl Shell {
                 .then(|| div().flex().flex_col().gap_1().children(replies_line).children(draft_chip.map(|chip| div().mt_1().child(chip))).into_any_element());
             body.push(self.post_row(company, post, ix, open, &known, &owners, footer, theme, cx));
         }
+        card_rows(None, &mut body, &mut last_day, cx);
         // Your post on its way, then the bots your mention woke, at the foot of the stream.
         body.extend(self.pending_row(company, name, None, theme, cx));
         body.extend(self.waking_rows(company, name, None, theme, cx));
         if body.is_empty() {
             body.push(quiet("No messages yet. @-mention a bot to hand them work.", theme));
         }
-        let asks = self.channel_asks(company, name, now, theme, cx);
         let main = div()
             .flex_1()
             .min_w_0()
@@ -1829,13 +2249,15 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .children(asks)
                     .children(self.heads_up(false, theme))
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
                     .child(self.channel_composer(company, false, &format!("Message #{} · @ to call a bot", item.name), theme, cx)),
             );
         let side = self.direct.side.as_deref().filter(|side| *side == name).and_then(|_| self.direct_side_panel(company, theme, cx));
-        let panel = side
+        // A hire proposal's Details first: it is what you just opened.
+        let panel = self
+            .proposal_panel(company, theme, cx)
+            .or(side)
             .or_else(|| {
                 self.ch.thread.clone().and_then(|root| {
                     let first = posts.iter().find(|post| post.id == root)?;
@@ -1843,61 +2265,7 @@ impl Shell {
                 })
             })
             .or_else(|| self.ch.panel.map(|view| self.channel_panel(company, item, &tasks, view, theme, cx)));
-        div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
-    }
-
-    /// Approvals asked in the channel that wait for you, each with Approve and Request changes
-    /// (which opens the approval's card, where you say what to change).
-    fn channel_asks(&self, company: &CompanyView, name: &str, now: u64, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mono = self.mono.clone();
-        company
-            .home
-            .approvals
-            .iter()
-            .filter(|ask| ask.channel.as_deref().map(|channel| channel.trim_start_matches('#')) == Some(name) && ask.waiting(now))
-            .take(2)
-            .map(|ask| {
-                let n = ask.n;
-                probed(
-                    format!("ch-ask-{n}"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(brand::fox_orange().opacity(0.4))
-                        .bg(brand::panel_raised())
-                        .child(div().flex_none().size(px(8.0)).rounded_full().bg(brand::fox_orange()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(ask.title.clone()))
-                                .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("Waiting for your approval")),
-                        )
-                        .child(probed(
-                            format!("ch-ask-approve-{n}"),
-                            Button::new(("ch-ask-approve", n as usize), ask.kind.approve_label())
-                                .size(ButtonSize::Sm)
-                                .rounded_full()
-                                .on_click(cx.listener(move |this, _, _, cx| this.decide(n, loomfox_core::approval::Status::Approved, None, cx))),
-                        ))
-                        .child(probed(
-                            format!("ch-ask-open-{n}"),
-                            Button::new(("ch-ask-open", n as usize), "Request changes")
-                                .variant(ButtonVariant::Outline)
-                                .size(ButtonSize::Sm)
-                                .rounded_full()
-                                .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
-                        )),
-                )
-            })
-            .collect()
+        div().relative().flex_1().min_h_0().flex().child(main).children(panel).children(self.attach_preview(theme, cx)).into_any_element()
     }
 
     /// The channel's details at the right: who is in it (with Invite a bot), the tasks its posts
@@ -2435,6 +2803,7 @@ impl Shell {
         }
         let list = format!("notes-{}", company.path.display());
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2453,6 +2822,7 @@ impl Shell {
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
                     .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to a bot", theme, cx)),
             )
+            .children(self.attach_preview(theme, cx))
             .into_any_element()
     }
 
@@ -2673,6 +3043,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// For screenshots: the channel's side panel closed and its stream at the bottom.
+    #[cfg(feature = "screenshot")]
+    pub(crate) fn screenshot_chat_bottom(&mut self, cx: &mut Context<Self>) {
+        self.ch.panel = None;
+        self.ch.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     /// Sends the post that failed again, from where it was written.
     fn retry_pending(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.ch.pending.clone().filter(|pending| pending.failed) else { return };
@@ -2794,7 +3172,12 @@ impl Shell {
                     // Named nobody: it went to the lead (see `channel::lead`).
                     .when_some(post.lead.as_ref(), |this, lead| {
                         let lead = company.profile(lead).map(|fox| fox.name.clone()).unwrap_or_else(|| lead.clone());
-                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&post.id, lead, arrived, theme, cx)))
+                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&post.id, format!("{lead} will hand this out"), arrived, theme, cx)))
+                    })
+                    // Named nobody: it went to every bot in the channel.
+                    .when(post.to_all, |this| {
+                        let names: Vec<String> = post.mentions.iter().map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone())).collect();
+                        this.child(probed(format!("ch-all-{ix}"), relay_line(&post.id, format!("Sent to {}", and_list(&names)), arrived, theme, cx)))
                     })
                     .children(footer),
             )
@@ -3411,10 +3794,63 @@ impl Shell {
                 .child("+")
                 .on_click(cx.listener(move |this, _, _, cx| this.channel_attach(in_thread, cx))),
         );
+        // The mic starts the system's dictation into this box: speak, and the words (Korean
+        // too) land in the box; ↵ sends as usual. Click again, Esc or Fn ends it.
+        let mic = probed(
+            format!("{place}-mic"),
+            div()
+                .id(if in_thread { "ch-thread-mic" } else { "ch-mic" })
+                .flex_none()
+                .p_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                .child(icon(crate::tokens::icons::MIC).size(px(14.0)).text_color(theme.muted_foreground))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let input = if in_thread { this.ch.reply.clone() } else { this.ch.composer.clone() };
+                    let handle = input.focus_handle(cx);
+                    window.focus(&handle, cx);
+                    // After the focus lands, so the words go to this box.
+                    window.defer(cx, |_, _| crate::platform::start_dictation());
+                })),
+        );
         let attached = if in_thread { &self.ch.reply_files } else { &self.ch.files };
+        let images = attached.iter().filter(|file| is_image(file)).count();
+        // Pictures as thumbnails (click to preview), then a tile to add more.
+        let mut tiles: Vec<AnyElement> = attached
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| is_image(file))
+            .map(|(ix, file)| self.image_tile(in_thread, ix, file, theme, cx))
+            .collect();
+        if images > 0 {
+            tiles.push(probed(
+                format!("{place}-add"),
+                div()
+                    .id(if in_thread { "ch-thread-add" } else { "ch-add" })
+                    .size(px(88.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme.muted_foreground.opacity(0.5))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.foreground).border_color(theme.foreground.opacity(0.6)))
+                    .child(div().text_lg().child("+"))
+                    .child("Add")
+                    .on_click(cx.listener(move |this, _, _, cx| this.channel_attach(in_thread, cx))),
+            ));
+        }
         let chips: Vec<AnyElement> = attached
             .iter()
             .enumerate()
+            .filter(|(_, file)| !is_image(file))
             .map(|(ix, file)| {
                 let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 div()
@@ -3477,6 +3913,8 @@ impl Shell {
             .flex()
             .flex_col()
             .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| this.composer_key(in_thread, event, window, cx)))
+            // Files dropped on the box attach as + does.
+            .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| this.add_attachments(in_thread, paths.paths().to_vec(), cx)))
             // A click anywhere else leaves the box, as in a chat app.
             .on_mouse_down_out(move |_, window, cx| {
                 if blur_input.read(cx).is_focused(window) {
@@ -3495,6 +3933,8 @@ impl Shell {
                     .border_1()
                     .border_color(theme.border)
                     .bg(brand::panel_raised())
+                    .drag_over::<gpui::ExternalPaths>(|style, _, _, _| style.border_color(brand::fox_orange()))
+                    .when(!tiles.is_empty(), |this| this.child(div().flex().flex_wrap().gap_2().pt(px(6.0)).children(tiles)))
                     .when(!chips.is_empty(), |this| this.child(div().flex().flex_wrap().gap_2().children(chips)))
                     .child(probed(format!("{place}-text"), input))
                     .child(
@@ -3503,15 +3943,19 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(attach)
+                            .child(mic)
                             .child(at)
                             .children(slash_button)
                             .when_some(also, |this, also| this.child(also))
                             .when(!in_thread, |this| {
-                                this.child(div().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes {
-                                    "↵ to save · ⇧↵ new line · / for your skills · @ a bot to send them this note"
+                                let hint: SharedString = if !attached.is_empty() {
+                                    attached_words(attached).into()
+                                } else if notes {
+                                    "↵ to save · ⇧↵ new line · / for your skills · @ a bot to send them this note".into()
                                 } else {
-                                    "↵ to send · ⇧↵ new line · @ a bot to hand them work · / for your skills"
-                                }))
+                                    "↵ to send · ⇧↵ new line · @ a bot to hand them work · / for your skills".into()
+                                };
+                                this.child(div().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(hint))
                             })
                             .child(div().flex_1())
                             .children(beside)
@@ -3570,6 +4014,7 @@ pub(in crate::shell) fn who_answers(company: &CompanyView, channel: &channel::Ch
     let called = match thread {
         Some(root) => channel::thread_bots(posts, root, hired),
         None if channel.unmentioned == Unmentioned::Lead => company.lead(channel.project.as_deref()).map(|fox| vec![fox.id.clone()]).unwrap_or_default(),
+        None if channel.unmentioned == Unmentioned::Everyone => channel.members.iter().filter(|id| hired(id)).cloned().collect(),
         None => Vec::new(),
     };
     if called.is_empty() { Answers::Nobody } else { Answers::Bots(called) }
@@ -3650,8 +4095,16 @@ fn capitalize(word: &str) -> String {
 
 /// "→ <lead> will hand this out" under a post that named nobody. On a post that just came it
 /// types in and its arrow nudges 2px once; under Reduce Motion it only fades in.
-fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
-    let words = format!("{lead} will hand this out");
+/// "Fern", "Fern and Wren", "Fern, Wren and Pip".
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn relay_line(id: &str, words: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
     let line = |arrow_nudge: f32, words: String| {
         div()
             .flex()
@@ -3738,8 +4191,11 @@ mod tests {
     #[test]
     fn the_composer_says_who_answers() {
         let company = studio();
-        let general = Channel { name: "general".into(), ..Channel::default() };
-        let video = Channel { name: "episode-15".into(), project: Some("weekly-video".into()), ..Channel::default() };
+        let general = Channel { name: "general".into(), unmentioned: Unmentioned::Lead, ..Channel::default() };
+        let video = Channel { name: "episode-15".into(), project: Some("weekly-video".into()), unmentioned: Unmentioned::Lead, ..Channel::default() };
+        // The default: every bot in the channel that is hired.
+        let all = Channel { name: "all".into(), members: vec!["wren".into(), "piper".into(), "gone".into()], ..Channel::default() };
+        assert_eq!(who_answers(&company, &all, &[], None, "ship it"), Answers::Bots(vec!["wren".into(), "piper".into()]));
         let quiet = Channel { unmentioned: Unmentioned::Nobody, ..general.clone() };
         let bots = |ids: &[&str]| Answers::Bots(ids.iter().map(|id| id.to_string()).collect());
         assert_eq!(who_answers(&company, &general, &[], None, "ship it"), bots(&["morgan"]), "the CEO, with no project");
@@ -3821,6 +4277,24 @@ mod tests {
         assert_eq!(owners.len(), 2, "p3 names nothing new, so it shows no card");
         // A view without the first post (a thread) gives the card to its own first naming.
         assert_eq!(card_owners(posts[1..].iter()).get("ALX-11").map(String::as_str), Some("p2"));
+    }
+
+    #[test]
+    fn attached_pictures_show_as_pictures_with_their_size() {
+        use std::path::{Path, PathBuf};
+        assert!(is_image(Path::new("Mug.JPG")) && is_image(Path::new("a.webp")));
+        // HEIC can't be drawn here, so it stays a file.
+        assert!(!is_image(Path::new("bowl-set.heic")) && !is_image(Path::new("notes.md")));
+        assert_eq!((size_words(512), size_words(60_638), size_words(2_400_000)), ("512 bytes".into(), "60 KB".into(), "2.4 MB".into()));
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("vase.png");
+        image::RgbImage::new(30, 40).save(&png).unwrap();
+        let bytes = std::fs::metadata(&png).unwrap().len();
+        assert_eq!(image_facts(&png), format!("{} · 30 × 40", size_words(bytes)));
+        assert_eq!(image_facts(&dir.path().join("gone.png")), "");
+        let files: Vec<PathBuf> = ["a.jpg", "b.png", "c.md"].into_iter().map(PathBuf::from).collect();
+        assert_eq!(attached_words(&files), "2 images · 1 file · drop more or paste ⌘V");
+        assert_eq!(attached_words(&files[..1]), "1 image · drop more or paste ⌘V");
     }
 
     #[test]

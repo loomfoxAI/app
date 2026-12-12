@@ -1,7 +1,7 @@
-//! macOS only: the Dock icon's badge.
+//! macOS only: the Dock icon's badge, and which key AppKit is handling.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSSound};
 use objc2_foundation::NSString;
 
 pub fn set_dock_badge(count: Option<usize>) {
@@ -13,4 +13,39 @@ pub fn set_dock_badge(count: Option<usize>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let label = count.filter(|count| *count > 0).map(|count| NSString::from_str(&count.to_string()));
     NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
+}
+
+/// True while AppKit is handling a plain Return (or keypad Enter) key press: no Shift, Option,
+/// Command or Control. An input method that commits its text on Return often keeps the key, so
+/// a text box asks this to tell "Return committed the syllable" from any other commit.
+pub fn handling_plain_return() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else { return false };
+    if event.r#type() != NSEventType::KeyDown || !matches!(event.keyCode(), 36 | 76) {
+        return false;
+    }
+    let held = NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+    !event.modifierFlags().intersects(held)
+}
+
+/// The soft click a chat app makes when your message goes: the system's "Pop", quietly.
+pub fn play_sent_sound() {
+    let name = NSString::from_str("Pop");
+    if let Some(sound) = NSSound::soundNamed(&name) {
+        sound.setVolume(0.35);
+        sound.play();
+    }
+}
+
+/// Starts the system's dictation into the focused text box, as Edit › Start Dictation does.
+/// macOS asks for the microphone the first time; the words come in through the box's input
+/// method, like typed text.
+pub fn start_dictation() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: a valid selector; nil target and sender send it up the responder chain, which
+    // AppKit's NSApplication answers.
+    unsafe {
+        app.sendAction_to_from(objc2::sel!(startDictation:), None, None);
+    }
 }

@@ -89,7 +89,6 @@ const MODES: [&str; 3] = ["Companies", "Code", "Market"];
 const COMPANIES_MODE: usize = 0;
 const CODE_MODE: usize = 1;
 const MARKET_MODE: usize = 2;
-const TOP_BAR: f32 = 44.0;
 const RAIL: f32 = 72.0;
 const SIDEBAR: f32 = 260.0;
 pub(in crate::shell) const RIGHT_PANEL: f32 = 300.0;
@@ -164,6 +163,8 @@ pub struct Shell {
     skills_sheet: organisms::skills_sheet::SkillsSheet,
     /// Companies › Skills.
     skl: pages::skills_library::SkillsUi,
+    /// Companies › Bots.
+    bots: pages::bots::BotsUi,
     updates: organisms::update_card::UpdateState,
     tasks: organisms::tasks::TaskUi,
     /// The right panel's Source control and Checks, and Review changes (code-right).
@@ -181,6 +182,9 @@ pub struct Shell {
     /// Startup is putting tabs back (in their saved panes).
     restoring_now: bool,
     refreshing: bool,
+    /// A refresh was asked for while one was running: run another after it, since the running
+    /// one may have read the folders before the change that asked.
+    refresh_again: bool,
     /// Stale references were looked for once, on the first load.
     pruned_once: bool,
     /// Host sessions this app has shown (or closed): only others are picked up.
@@ -332,6 +336,7 @@ impl Shell {
             profile: molecules::portraits::ProfileForm::new(cx),
             skills_sheet: organisms::skills_sheet::SkillsSheet::new(cx),
             skl: pages::skills_library::SkillsUi::new(cx),
+            bots: pages::bots::BotsUi::new(cx),
             tasks: organisms::tasks::TaskUi::new(cx),
             right: organisms::review_changes::RightUi::new(cx),
             projects: organisms::projects::ProjectsUi::new(cx),
@@ -344,6 +349,7 @@ impl Shell {
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
+            refresh_again: false,
             pruned_once: false,
             seen_sessions: Default::default(),
             _watcher: None,
@@ -456,6 +462,9 @@ impl Shell {
         // So does Companies › Skills' table.
         let skills_search = cx.subscribe(&shell.skl.search, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(skills_search);
+        // And Companies › Bots' rows.
+        let bots_search = cx.subscribe(&shell.bots.search, |_, _, _: &InputEvent, cx| cx.notify());
+        shell._subscriptions.push(bots_search);
         // The setup flow's worker preview follows the name and role as they are typed.
         for input in [shell.new_fox.name.clone(), shell.new_fox.role.clone()] {
             let typed = cx.subscribe(&input, |this, _, _: &InputEvent, cx| {
@@ -546,6 +555,7 @@ impl Shell {
         // Plan usage is asked at most every 5 minutes (refresh_plans keeps to that).
         self.refresh_plans(false, cx);
         if self.refreshing {
+            self.refresh_again = true;
             return;
         }
         self.refreshing = true;
@@ -578,6 +588,9 @@ impl Shell {
                 this.file_status = files;
                 this.globes = globes;
                 this.apply(companies, git, cx);
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh(cx);
+                }
             });
         })
         .detach();
@@ -1241,6 +1254,8 @@ impl Shell {
     /// presses Create.
     pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        // The form itself, as "Describe who you need instead" shows it.
+        self.hire.onboard.step = None;
         let handle = gpui::Focusable::focus_handle(self.new_fox.name.read(cx), cx);
         window.focus(&handle, cx);
         if let Some(name) = name {
@@ -1259,6 +1274,8 @@ impl Shell {
     /// skills, the company's three connectors (one read only) and a budget.
     pub fn show_hire_filled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        // The form itself, as "Describe who you need instead" shows it.
+        self.hire.onboard.step = None;
         let text = [
             (&self.new_fox.name, "Wren"),
             (&self.new_fox.role, "backend engineer"),
@@ -1316,7 +1333,7 @@ impl Shell {
                     _ => TaskTab::Browser,
                 };
             },
-            // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
+            // Hire a bot: its dialog opens on its own, as on every hire. `hire-goal:<template>`
             // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
             // it yours, and `hire-page:<template>` fills the page from it.
             "hire" | "hire-goal" | "hire-face" | "hire-page" => {
@@ -1565,7 +1582,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_undo={:?} org_drag={:?} np_source={:?} np_trust={} assign_menu={} \
-             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
+             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1693,6 +1710,11 @@ impl Shell {
                 })
                 .unwrap_or_default(),
             self.install_summary(),
+            self.co.page,
+            self.bots.filter,
+            self.bots.group,
+            self.bots.search.read(cx).text(),
+            self.profile.open,
         )
     }
 

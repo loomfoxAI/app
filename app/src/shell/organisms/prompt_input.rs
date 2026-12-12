@@ -120,15 +120,21 @@ pub(in crate::shell) fn prompt_input(
                 .on_click(move |_, window, cx| attach(window, cx)),
         )
     });
-    let mic = Tooltip::new((id, 2usize), "Voice comes later").trigger(
-        div().child(
+    // Dictation into this box (see `platform::start_dictation`): speak, and the words land here.
+    let focus = gpui::Focusable::focus_handle(input.text.read(cx), cx);
+    let mic = probed(
+        format!("{id}-mic"),
+        Tooltip::new((id, 2usize), "Dictate").trigger(
             Button::new((id, 3usize), "")
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::Md)
                 .icon_only()
                 .rounded_full()
-                .disabled(true)
-                .leading(icon(MIC).size(px(16.0)).text_color(muted_fg)),
+                .leading(icon(MIC).size(px(16.0)).text_color(muted_fg))
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    window.defer(cx, |_, _| crate::platform::start_dictation());
+                }),
         ),
     );
     let send = actions.send.clone();

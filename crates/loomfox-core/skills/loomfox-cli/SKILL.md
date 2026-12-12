@@ -53,14 +53,21 @@ Handing out several pieces, with some waiting on others, is loomfox-orchestratio
 ```sh
 loomfox company list
 loomfox worker list
-loomfox worker show ren
+loomfox worker show ren                                 # its profile, budget and skills of its own
 loomfox worker soul ren                                 # who ren is: temperament, voice, values (SOUL.md)
+loomfox worker skill add ren spec qa                   # from the user's skill library; --copy to copy
+loomfox worker skill remove ren qa
+loomfox company skill add spec                         # the company's library: every bot has it
 loomfox task list --project website --status doing
 loomfox task assign 5 --worker sora                    # hand it over; --you takes it back
 loomfox task block 5 --by you --reason "Which payment provider?"
 loomfox dispatch list                                  # running sessions on tasks, with their mail
 loomfox inbox                                          # (the user's) questions and reports
 ```
+
+Change skills with `worker skill` and `company skill`, not by copying files: Loomfox records
+the change in the channel your run was called in (`--channel NAME` for another) and the user
+sees one card for the whole run. Check the result with `loomfox worker show`.
 
 ## Asking the user to decide
 
@@ -82,6 +89,11 @@ loomfox approval show 4                                # status: pending, approv
 - Hiring: `loomfox worker create --name … --role … --reports-to ID --why "…"` from a bot
   files a hire approval. The new bot waits ("pending") and can't take tasks until the user
   approves.
+- A connector you need (an app's MCP server): `loomfox connector list` shows the ids, then
+  `loomfox connector request notion --access read --why "…"` (`ask`: you ask before changing
+  anything there; `write`). The user's Connect gives it to you; your next session has it.
+- These land in the channel whose post woke your run, if one did, as a card the user can act
+  on there; `--channel NAME` picks another.
 - Never run `approval approve`, `decline`, `request-changes` or `snooze`: only the user decides
   ("Only you can decide approvals." is the answer you get).
 - A bot paused at its monthly budget can't be launched; tell the user instead of retrying.
@@ -123,8 +135,9 @@ loomfox channel post shop-launch --thread p18f2c… --body "API is up: POST /gif
 - An @-mention in your post (`@wren`, `@you`, `@channel`) messages them under the same rules as
   `send`: past the people you work with, or `@channel`, it waits for the user's approval.
 - Mention someone only when you need them to act; your posting by itself calls nobody.
-- The user's reply in a thread you posted in reaches you without an @-mention, and if you are
-  the channel's lead, so does their post that names nobody: answer it in its thread.
+- The user's reply in a thread you posted in reaches you without an @-mention. Their post that
+  names nobody reaches every bot in the channel (or only its lead, if the channel says so):
+  answer it in its thread only if it's yours to do or you have something to add.
 - To ask the user something with set answers, give each with `--choice` (at most 4):
   `loomfox channel post shop-launch --thread p18f2c… --body "No expiry on gift cards?" --choice "Yes, no expiry" --choice "Expire after 1 year"`.
   It reaches them as a question (no `@you` needed) and shows the answers as buttons; their

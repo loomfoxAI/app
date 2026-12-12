@@ -306,24 +306,35 @@ fn newest_change(folder: &Path) -> Option<u64> {
 }
 
 /// A newer version of a skill.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Update {
-    /// The repository's copy of a skills.sh skill differs from the installed one.
-    Changed { version: Option<String> },
-    /// A git checkout's branch is this many commits behind the one it follows.
-    Behind {
-        commits: usize,
-        version: Option<String>,
-    },
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Update {
+    /// How many commits a git checkout's branch is behind the one it follows; None for a
+    /// skills.sh skill, whose repository's copy just differs from the installed one.
+    pub behind: Option<usize>,
+    /// The newer `SKILL.md`'s version, when it has one.
+    pub version: Option<String>,
+    /// The skill's files the update changes, adds or removes, relative to its folder.
+    pub files: Vec<String>,
+    /// The change as a unified diff (`a/` the installed files, `b/` the newer ones), cut at
+    /// [`DIFF_CAP`] bytes.
+    pub diff: String,
 }
 
-impl Update {
-    /// The newer `SKILL.md`'s version, when it has one.
-    pub fn version(&self) -> Option<&str> {
-        match self {
-            Update::Changed { version } | Update::Behind { version, .. } => version.as_deref(),
+/// The longest diff [`check`] keeps.
+pub const DIFF_CAP: usize = 256 * 1024;
+
+/// `text` cut at [`DIFF_CAP`] bytes, on a line end.
+fn capped(mut text: String) -> String {
+    if text.len() > DIFF_CAP {
+        let mut end = DIFF_CAP;
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
+        let end = text[..end].rfind('\n').map_or(end, |at| at + 1);
+        text.truncate(end);
+        text.push_str("… (the rest of the diff is left out)\n");
     }
+    text
 }
 
 /// Whether `skill` has a newer version where it came from (this goes to the network). None when
@@ -414,6 +425,7 @@ fn check_repo(url: &str, skill_path: &str, folder: &Path) -> Result<Option<Updat
     if local == remote {
         return Ok(None);
     }
+    let files = changed_files(&local, &remote);
     let skill_md = if prefix.is_empty() {
         "HEAD:SKILL.md".to_string()
     } else {
@@ -426,7 +438,72 @@ fn check_repo(url: &str, skill_path: &str, folder: &Path) -> Result<Option<Updat
     )?)
     .ok()
     .and_then(|text| version_in(&text));
-    Ok(Some(Update::Changed { version }))
+    let diff = repo_diff(scratch.path(), &repo, &prefix, folder).unwrap_or_default();
+    Ok(Some(Update {
+        behind: None,
+        version,
+        files,
+        diff,
+    }))
+}
+
+/// The paths whose blob differs between two `path → blob id` maps, or that only one has.
+fn changed_files(
+    local: &BTreeMap<String, String>,
+    remote: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut out: Vec<String> = local
+        .keys()
+        .chain(remote.keys())
+        .filter(|path| local.get(*path) != remote.get(*path))
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| (a != "SKILL.md", a).cmp(&(b != "SKILL.md", b)));
+    out.dedup();
+    out
+}
+
+/// The diff from the installed `folder` to `prefix` at the tip of `repo` (cloned without a
+/// checkout into `scratch`): both are put side by side in `scratch` and compared there.
+fn repo_diff(scratch: &Path, repo: &Path, prefix: &str, folder: &Path) -> Result<String, String> {
+    let pathspec = if prefix.is_empty() { "." } else { prefix };
+    run(&mut git::command(
+        Some(repo),
+        &["checkout", "--quiet", "HEAD", "--", pathspec],
+        Hooks::Off,
+    )?)?;
+    let installed = scratch.join("installed");
+    for (path, _) in walk(folder) {
+        let to = installed.join(&path);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::copy(folder.join(&path), &to).map_err(|error| error.to_string())?;
+    }
+    std::fs::create_dir_all(&installed).map_err(|error| error.to_string())?;
+    let newer = if prefix.is_empty() {
+        "repo".to_string()
+    } else {
+        format!("repo/{prefix}")
+    };
+    let mut command = git::command(
+        None,
+        &["diff", "--no-index", "--no-color", "--", "installed", &newer],
+        Hooks::Off,
+    )?;
+    let output = command
+        .current_dir(scratch)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    // `diff --no-index` exits 1 when the two differ.
+    if output.status.code() != Some(1) && !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout)
+        .replace("a/installed/", "a/")
+        .replace(&format!("b/{newer}/"), "b/");
+    Ok(capped(text))
 }
 
 /// Each file under `folder` (as [`walk`]) with its git blob id.
@@ -473,7 +550,26 @@ fn check_checkout(folder: &Path) -> Result<Option<Update>, String> {
     )?)
     .ok()
     .and_then(|text| version_in(&text));
-    Ok(Some(Update::Behind { commits, version }))
+    let files = run(&mut git::command(
+        Some(folder),
+        &["diff", "--name-only", "HEAD", "@{u}", "--"],
+        Hooks::Off,
+    )?)
+    .map(|text| text.lines().map(str::to_string).collect())
+    .unwrap_or_default();
+    let diff = run(&mut git::command(
+        Some(folder),
+        &["diff", "--no-color", "HEAD", "@{u}", "--"],
+        Hooks::Off,
+    )?)
+    .map(capped)
+    .unwrap_or_default();
+    Ok(Some(Update {
+        behind: Some(commits),
+        version,
+        files,
+        diff,
+    }))
 }
 
 /// Brings `skill` up to date: installs a skills.sh skill again (`home`'s library, `path` as the
@@ -679,6 +775,26 @@ mod tests {
     use super::*;
     use crate::git::tests::run as git_run;
 
+    #[test]
+    fn caps_a_long_diff_on_a_line_end() {
+        let text = "+line\n".repeat(DIFF_CAP);
+        let cut = capped(text);
+        assert!(cut.len() <= DIFF_CAP + 64);
+        assert!(cut.ends_with("(the rest of the diff is left out)\n"));
+        assert!(cut.lines().rev().nth(1).is_some_and(|line| line == "+line"));
+        assert_eq!(capped("short\n".into()), "short\n");
+    }
+
+    #[test]
+    fn lists_changed_files_skill_md_first() {
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        };
+        let local = map(&[("a.py", "1"), ("SKILL.md", "1"), ("same.md", "1"), ("gone.md", "1")]);
+        let remote = map(&[("a.py", "2"), ("SKILL.md", "2"), ("same.md", "1"), ("new.md", "1")]);
+        assert_eq!(changed_files(&local, &remote), ["SKILL.md", "a.py", "gone.md", "new.md"]);
+    }
+
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -833,12 +949,21 @@ mod tests {
             "---\nname: caption-qa\nmetadata:\n  version: \"1.1\"\n---\nNew.",
         );
         commit_all(&remote, "1.1");
-        assert_eq!(
-            check(&skill()),
-            Ok(Some(Update::Changed {
-                version: Some("1.1".into())
-            }))
-        );
+        let update = check(&skill()).unwrap().unwrap();
+        assert_eq!(update.behind, None);
+        assert_eq!(update.version.as_deref(), Some("1.1"));
+        assert_eq!(update.files, ["SKILL.md"]);
+        assert!(update.diff.contains("--- a/SKILL.md"), "{}", update.diff);
+        assert!(update.diff.contains("+++ b/SKILL.md"), "{}", update.diff);
+        assert!(update.diff.contains("+New."), "{}", update.diff);
+        assert!(!update.diff.contains("installed/"), "{}", update.diff);
+
+        // A file added upstream is listed too, after SKILL.md.
+        write(&remote.join("skills/caption-qa/scripts/fix.py"), "print('fix')\n");
+        commit_all(&remote, "fix");
+        let update = check(&skill()).unwrap().unwrap();
+        assert_eq!(update.files, ["SKILL.md", "scripts/fix.py"]);
+        assert!(update.diff.contains("+++ b/scripts/fix.py"), "{}", update.diff);
     }
 
     #[test]
@@ -861,13 +986,11 @@ mod tests {
         commit_all(&remote, "two");
         write(&remote.join("notes.md"), "more");
         commit_all(&remote, "three");
-        assert_eq!(
-            check(&skill()),
-            Ok(Some(Update::Behind {
-                commits: 2,
-                version: Some("2.0".into())
-            }))
-        );
+        let newer = check(&skill()).unwrap().unwrap();
+        assert_eq!(newer.behind, Some(2));
+        assert_eq!(newer.version.as_deref(), Some("2.0"));
+        assert_eq!(newer.files, ["SKILL.md", "notes.md"]);
+        assert!(newer.diff.contains("+version: 2.0"), "{}", newer.diff);
 
         update(&skill(), dir.path(), None).unwrap();
         assert_eq!(skill().version.as_deref(), Some("2.0"));

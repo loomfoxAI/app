@@ -28,6 +28,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 imagesize = "0.15"
+# A monogram portrait: its initials drawn to a PNG with the bundled fonts (gpui already builds it).
+resvg = { version = "0.49", default-features = false, features = ["text"] }
 # The Files panel: .gitignore-aware walks and content search, and Delete to the Trash.
 ignore = "0.4"
 grep-searcher = "0.1"
@@ -55,8 +57,8 @@ tempfile = "3"
 [target.'cfg(target_os = "macos")'.dependencies]
 # The fox in the menu bar (status_item.rs); its clicks reach the app through a channel.
 tray-icon = "0.28.0"
-# The Dock icon's unread badge (platform/macos.rs) and the fox menu's two-line rows
-# (status_item.rs); the same versions GPUI already builds.
+# The Dock icon's unread badge, the key being handled and the send sound (platform/macos.rs) and the fox
+# menu's two-line rows (status_item.rs); the same versions GPUI already builds.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAttributedString", "NSColor", "NSDockTile", "NSFont", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAttributedString", "NSColor", "NSDockTile", "NSEvent", "NSFont", "NSResponder", "NSSound"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSRange", "NSString"] }

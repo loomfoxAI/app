@@ -36,6 +36,7 @@ pub mod mail;
 pub mod orchestrate;
 pub mod platform;
 pub mod company_new;
+pub mod connector_usage;
 pub mod fox;
 pub mod find;
 pub mod fs;

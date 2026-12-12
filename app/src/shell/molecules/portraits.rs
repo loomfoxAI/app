@@ -186,6 +186,15 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.portrait_from_file(path, picker_of, window, cx));
+        })
+        .detach();
+    }
+
+    /// Reads `path` as the picked portrait off the UI thread (Choose file…, or a file dropped
+    /// on the picker), or says why it can't be one.
+    pub(in crate::shell) fn portrait_from_file(&mut self, path: PathBuf, picker_of: PickerOf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { load_upload(path) }).await;
             let _ = this.update(cx, |this, cx| {
                 let picker = picker_of(this);
