@@ -22,13 +22,17 @@ use loomfox_term::GridSize;
 use crate::client::Host;
 use crate::launch;
 
-/// The agent `worker` runs with: its own choice, else Claude Code, from `globe`'s agents.
-pub fn agent_for(globe: &Path, company: &Company, worker: &str) -> Option<AgentSpec> {
-    let chosen = company.foxes().into_iter().find(|fox| fox.id == worker).map(|fox| fox.agent).filter(|id| !id.is_empty());
+/// The agent `worker` runs with: its own choice, else the default installed agent
+/// ([`catalog::default_agent`]), from `globe`'s agents. Why there is none, when there isn't.
+pub fn agent_for(globe: &Path, company: &Company, worker: &str) -> Result<AgentSpec, String> {
+    let chosen = company.foxes().into_iter().find(|fox| fox.id == worker).map(|fox| fox.agent).filter(|id| !id.trim().is_empty());
     let file = AgentsFile::load(&AgentsFile::path(globe)).unwrap_or_default();
     let agents = catalog::agents(&file);
-    let id = chosen.unwrap_or_else(|| "claude".into());
-    agents.into_iter().find(|spec| spec.id == id)
+    match chosen {
+        Some(id) => agents.iter().find(|spec| spec.id == id.trim()).cloned().ok_or_else(|| format!("{worker}'s agent isn't set up in Settings › Agents.")),
+        None => catalog::default_agent(&agents, &catalog::detect(&agents, &catalog::agent_path()), None)
+            .ok_or_else(|| catalog::no_agent_message(&agents)),
+    }
 }
 
 /// The project a channel's runs go in: its own; else the one project its goal's tasks are in;
@@ -113,8 +117,10 @@ pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start)
     let file = SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
     let skills = crate::dir().map(|dir| loomfox_core::session_skills::scratch(&dir));
     let session = skills.as_deref().map(|scratch| (scratch, file.id.as_str()));
-    let extra = loomfox_core::worker::session_args(&company.path, worker, &spec.id, &project.sessions_dir(), session)?;
-    spec.args.splice(0..0, extra);
+    let setup = loomfox_core::worker::session_args(&company.path, worker, &spec.id, spec.caps, &project.sessions_dir(), session)?;
+    spec.args.splice(0..0, setup.args.iter().cloned());
+    // An agent with no flag for the worker's instructions is told them before the prompt.
+    let prompt = setup.prompt(Some(prompt)).unwrap_or_default();
     if spec.id == "codex" {
         spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(project, &folder));
     }
@@ -206,7 +212,7 @@ pub fn step(
         if let Some(why) = refusal(company, worker) {
             return Err(why);
         }
-        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up in Settings › Agents."))?;
+        let spec = agent_for(globe, company, worker)?;
         let home = company.projects().into_iter().find(|candidate| candidate.id == *project && !candidate.removed).ok_or_else(|| format!("There is no project {project}."))?;
         let found = loomfox_core::orchestrate::find_task(&home, &[], task)?;
         let found = if found.started() && found.status == loomfox_core::task::TaskStatus::Doing { found } else { loomfox_core::task::start(&home, &found)? };
@@ -287,7 +293,7 @@ pub fn answer(
             return Err(why);
         }
         project_for(company, channel)?;
-        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up"))?;
+        let spec = agent_for(globe, company, worker)?;
         wake(&host()?, company, channel, post, worker, spec)
     })();
     match started {
@@ -357,6 +363,8 @@ mod tests {
             builtin: false,
             enabled: true,
             install: None,
+            caps: &loomfox_core::agents::NONE,
+            recommended: None,
         }
     }
 

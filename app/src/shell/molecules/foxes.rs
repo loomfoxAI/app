@@ -201,10 +201,8 @@ impl Shell {
         form.reports_to = GOD.into();
         form.skills.clear();
         form.agent_open = false;
-        // Claude Code when it is installed (recommended), else the first installed agent.
-        let installed = self.installed_agents();
-        self.new_fox.agent =
-            installed.iter().find(|spec| spec.id == "claude").or_else(|| installed.first()).map(|spec| spec.id.clone());
+        // The default installed agent (the last started, else the recommended one).
+        self.new_fox.agent = self.agents.default_agent().map(|spec| spec.id);
         self.new_fox.portrait = crate::shell::molecules::portraits::Picker::new(self.current_company(), None);
         let taken: Vec<String> =
             self.current_company().map(|company| company.profiles.iter().map(|fox| fox.name.clone()).collect()).unwrap_or_default();

@@ -908,7 +908,7 @@ impl Shell {
             .or_else(|| self.agents.default_agent())
             .or_else(|| installed.first().cloned());
         let Some(spec) = spec else {
-            return refuse(self, "Install an agent first: Claude Code is the one to start with.".into(), cx);
+            return refuse(self, self.agents.no_agent(), cx);
         };
         let project = loomfox_core::Project::open(project.path.clone());
         let new =

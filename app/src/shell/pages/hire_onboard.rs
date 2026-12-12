@@ -805,7 +805,7 @@ impl Shell {
         } else {
             self.current_company().and_then(|c| c.profile(&self.new_fox.reports_to)).map(|fox| fox.name.clone()).unwrap_or_else(|| "you".into())
         };
-        let agent = self.agent_label(self.new_fox.agent.as_deref().unwrap_or("claude"));
+        let agent = self.agent_label(&self.hire_agent_id());
         div()
             .flex()
             .flex_col()

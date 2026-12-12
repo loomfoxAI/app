@@ -120,7 +120,7 @@ impl Shell {
                 InputEvent::Change(_) => this.new_company_typed(spot, cx),
             }));
         }
-        let agent = self.installed_agents().first().map(|spec| spec.id.clone()).unwrap_or_else(|| "claude".into());
+        let agent = self.agents.default_agent().map(|spec| spec.id).unwrap_or_default();
         let focus = cx.focus_handle();
         self.new_co = Some(NewCo {
             step: 0,
@@ -420,7 +420,7 @@ impl Shell {
             Ok(writer) => writer,
             Err(error) => return fail(self, error, cx),
         };
-        let args = match loomfox_core::hire::one_shot_args(&writer.agent, &writer.model, &writer.system) {
+        let args = match loomfox_core::hire::one_shot_args(writer.caps, &writer.model, &writer.system) {
             Ok(args) => args,
             Err(error) => return fail(self, error, cx),
         };
@@ -429,7 +429,7 @@ impl Shell {
             .current_company()
             .map(|company| company.profiles.iter().map(|fox| fox.name.clone()).collect())
             .unwrap_or_default();
-        let prompt = loomfox_core::hire::full_prompt(&writer.agent, &writer.system, &company_new::kickoff_prompt(&name, &goal, &taken));
+        let prompt = loomfox_core::hire::full_prompt(writer.caps, &writer.system, &company_new::kickoff_prompt(&name, &goal, &taken));
         let scratch = loomfox_core::hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
         let command = writer.command.clone();
         let task = cx.background_executor().spawn(async move {
@@ -912,12 +912,7 @@ impl Shell {
                 }
                 cx.notify();
             }));
-        let installed = self.installed_agents();
-        let agents: Vec<String> = if installed.is_empty() {
-            crate::shell::organisms::worker_settings::AGENTS.iter().map(|id| id.to_string()).collect()
-        } else {
-            installed.iter().map(|spec| spec.id.clone()).collect()
-        };
+        let agents: Vec<String> = self.agents.for_workers(&new.agent).into_iter().map(|spec| spec.id).collect();
         for id in agents {
             let label = self.agent_label(&id);
             menu = menu.item(MenuItem::new(label).checked(new.agent == id).on_select(cx.listener(move |this, _, _, cx| {

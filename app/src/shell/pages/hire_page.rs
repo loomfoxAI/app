@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use loomfox_agents::catalog::AgentSpec;
 use loomfox_core::fox::{self, GOD};
 use loomfox_core::hire::{self, Draft, Offer};
 use loomfox_core::skills::{self, LevelSkill};
@@ -17,7 +18,7 @@ use crate::shell::Shell;
 use crate::shell::pages::onboarding::{chalk_button, pill_button, probed};
 use crate::shell::pages::settings_page::SettingsSection;
 use crate::shell::organisms::worker_settings::{
-    AGENTS, agent_choice, field, field_row, initials_tile, models, pill_chip, row, section, select_trigger, suggested, tag, text_row,
+    agent_choice, field, field_row, initials_tile, model_typed, models, pill_chip, row, section, select_trigger, suggested, tag, text_row,
 };
 use crate::tokens::brand;
 use crate::tokens::icons::{SPARKLES, icon};
@@ -65,6 +66,8 @@ pub(in crate::shell) struct HireUi {
     pub use_user_setup: bool,
     pub model: String,
     pub model_open: bool,
+    /// The model, for an agent whose models are typed in ([`model_typed`]).
+    pub model_text: Entity<TextInput>,
     /// Bumped by every Generate and Write for me, and when the page closes: a reply for an
     /// older number is dropped.
     pub run: u64,
@@ -95,6 +98,7 @@ impl HireUi {
             }),
             monthly: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
             per_task: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
+            model_text: cx.new(|cx| TextInput::new(cx).placeholder("The agent's default")),
             library: BTreeSet::new(),
             connectors: Vec::new(),
             read_only: Vec::new(),
@@ -150,7 +154,8 @@ pub(in crate::shell) fn agent_program(command: &str) -> Result<(PathBuf, String)
 /// and instructions.
 pub(in crate::shell) struct Writer {
     pub who: String,
-    pub agent: String,
+    /// The agent's capabilities: how its one-shot call is made.
+    pub caps: &'static loomfox_core::agents::Caps,
     pub command: String,
     pub model: String,
     pub system: String,
@@ -176,7 +181,7 @@ impl Shell {
         hire.ask_before = vec!["merge".into(), "spend".into()];
         hire.max_tasks = 1;
         hire.model.clear();
-        for input in [&hire.brief, &hire.instructions, &hire.soul, &hire.monthly, &hire.per_task] {
+        for input in [&hire.brief, &hire.instructions, &hire.soul, &hire.monthly, &hire.per_task, &hire.model_text] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
         if !self.agent_settings.open {
@@ -212,7 +217,7 @@ impl Shell {
             agents: self
                 .installed_agents()
                 .into_iter()
-                .filter(|spec| AGENTS.contains(&spec.id.as_str()))
+                .filter(|spec| spec.enabled)
                 .map(|spec| (spec.id, spec.name))
                 .collect(),
             skills: library().into_iter().map(|skill| skill.name).collect(),
@@ -220,29 +225,64 @@ impl Shell {
         }
     }
 
-    /// The CEO worker when the company has one, else the chosen agent (Claude Code or Codex).
+    /// The CEO worker when the company has one, else the chosen agent when it answers one-shot
+    /// calls, else the default installed agent that does, else the first installed that does.
     pub(in crate::shell) fn hire_writer(&self) -> Result<Writer, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
         if let Some(ceo) = company.profiles.iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo"))) {
             return self.writer_for(&company.path, ceo);
         }
-        let installed = self.installed_agents();
+        let installed: Vec<AgentSpec> =
+            self.installed_agents().into_iter().filter(|spec| spec.caps.one_shot != loomfox_core::agents::OneShot::None).collect();
+        let default = self.agents.default_agent().map(|spec| spec.id);
         let spec = installed
             .iter()
-            .find(|spec| Some(spec.id.as_str()) == self.new_fox.agent.as_deref() && matches!(spec.id.as_str(), "claude" | "codex"))
-            .or_else(|| installed.iter().find(|spec| spec.id == "claude"))
-            .or_else(|| installed.iter().find(|spec| spec.id == "codex"))
-            .ok_or("Generating needs Claude Code or Codex. Install one in Settings › Agents, or fill the form yourself.")?;
-        Ok(Writer { who: spec.name.clone(), agent: spec.id.clone(), command: spec.command.clone(), model: String::new(), system: String::new() })
+            .find(|spec| Some(spec.id.as_str()) == self.new_fox.agent.as_deref())
+            .or_else(|| installed.iter().find(|spec| Some(&spec.id) == default.as_ref()))
+            .or_else(|| installed.first())
+            .ok_or_else(|| self.cant_generate())?;
+        Ok(Writer {
+            who: spec.name.clone(),
+            caps: spec.caps,
+            command: spec.command.clone(),
+            model: String::new(),
+            system: String::new(),
+        })
+    }
+
+    /// Why nothing can be generated: no installed agent answers one-shot calls. Names the ones
+    /// that do.
+    fn cant_generate(&self) -> String {
+        // One name per program: Claude Agent Teams is Claude Code.
+        let mut programs: Vec<&str> = Vec::new();
+        let able: Vec<String> = self
+            .agents
+            .specs
+            .iter()
+            .filter(|spec| spec.caps.one_shot != loomfox_core::agents::OneShot::None)
+            .filter(|spec| {
+                let first = !programs.contains(&spec.command.as_str());
+                programs.push(&spec.command);
+                first
+            })
+            .map(|spec| spec.name.clone())
+            .collect();
+        match able.as_slice() {
+            [] => hire::CANT_GENERATE.to_string(),
+            names => format!("Generating needs {}. Install one in Settings › Agents, or fill the form yourself.", names.join(" or ")),
+        }
     }
 
     /// `fox` as the writer: its agent, model and instructions.
     pub(in crate::shell) fn writer_for(&self, company: &std::path::Path, fox: &crate::data::FoxView) -> Result<Writer, String> {
-        let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
-        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", fox.name))?;
+        let agent = self.agents.worker_agent(&fox.agent);
+        if agent.is_empty() {
+            return Err(self.agents.no_agent());
+        }
+        let spec = self.agents.spec(&agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", fox.name))?;
         Ok(Writer {
             who: fox.name.clone(),
-            agent,
+            caps: spec.caps,
             command: spec.command.clone(),
             model: worker::model(company, &fox.id),
             // Who it is first, then how it works: the same order its sessions get.
@@ -269,8 +309,8 @@ impl Shell {
         prompt: String,
         cx: &mut Context<Self>,
     ) -> Result<(String, gpui::Task<Result<String, String>>), String> {
-        let args = hire::one_shot_args(&writer.agent, &writer.model, &writer.system)?;
-        let prompt = hire::full_prompt(&writer.agent, &writer.system, &prompt);
+        let args = hire::one_shot_args(writer.caps, &writer.model, &writer.system)?;
+        let prompt = hire::full_prompt(writer.caps, &writer.system, &prompt);
         let scratch = hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
         let command = writer.command.clone();
         let task = cx.background_executor().spawn(async move {
@@ -429,11 +469,13 @@ impl Shell {
         new.connectors = self.hire.connectors.clone();
         new.read_only = self.hire.read_only.clone();
         new.max_tasks = Some(self.hire.max_tasks);
-        new.use_user_setup = self.hire.use_user_setup && self.new_fox.agent.as_deref().unwrap_or("claude") == "claude";
+        let agent = self.hire_agent_id();
+        let spec = self.agents.spec(&agent);
+        new.use_user_setup = self.hire.use_user_setup && spec.is_some_and(|spec| spec.caps.clean_settings);
         new.budget_usd = dollars(&self.hire.monthly.read(cx).text())?;
         new.per_task_usd = dollars(&self.hire.per_task.read(cx).text())?;
         new.ask_before = self.hire.ask_before.clone();
-        new.model = self.hire.model.clone();
+        new.model = if model_typed(spec) { self.hire.model_text.read(cx).text().trim().to_string() } else { self.hire.model.clone() };
         // Connectors from the list that the company hasn't added yet: added on hire.
         let company = self.current_company().map(|c| c.path.clone()).unwrap_or_default();
         // The template's presets, written once for the company and linked (last, so a bad
@@ -648,20 +690,31 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The agent the bot being hired will run: the one picked, else the default installed one.
+    pub(in crate::shell) fn hire_agent_id(&self) -> String {
+        self.agents.worker_agent(self.new_fox.agent.as_deref().unwrap_or_default())
+    }
+
     fn hire_agent(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let agent = self.new_fox.agent.clone().unwrap_or_else(|| "claude".into());
-        let chips = AGENTS.iter().enumerate().map(|(ix, id)| {
-            let label = self.agent_label(id);
+        let agent = self.hire_agent_id();
+        let spec = self.agents.spec(&agent).cloned();
+        let recommended = self.agents.recommended().map(|spec| spec.id.clone());
+        let chips = self.agents.for_workers(&agent).into_iter().enumerate().map(|(ix, choice)| {
+            let id = choice.id.clone();
+            let badge = recommended.as_deref() == Some(choice.id.as_str());
             probed(
                 format!("hire-agent-{ix}"),
-                agent_choice(("hire-agent", ix), id, &label, agent == *id, theme).on_click(cx.listener(move |this, _, _, cx| {
-                    this.new_fox.agent = Some(id.to_string());
-                    this.hire.model.clear();
-                    cx.notify();
-                })),
+                agent_choice(("hire-agent", ix), &choice.id, &choice.name, agent == choice.id, theme)
+                    .when(badge, |this| this.child(div().text_xs().text_color(brand::apricot()).child("Recommended")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_fox.agent = Some(id.clone());
+                        this.hire.model.clear();
+                        cx.notify();
+                    })),
             )
         });
-        let shown = models(&agent).iter().find(|(id, _)| *id == self.hire.model).map(|(_, label)| label.to_string()).unwrap_or_default();
+        let listed = models(spec.as_ref());
+        let shown = listed.iter().find(|(id, _)| *id == self.hire.model).map(|(_, label)| label.to_string()).unwrap_or_default();
         let mut menu = DropdownMenu::new("hire-model-menu", self.hire.model_open)
             .full_width(true)
             .side(Side::Bottom)
@@ -671,13 +724,25 @@ impl Shell {
                 this.hire.model_open = *open;
                 cx.notify();
             }));
-        for (id, label) in models(&agent) {
+        for (id, label) in listed {
             menu = menu.item(MenuItem::new(*label).checked(self.hire.model == *id).on_select(cx.listener(move |this, _, _, cx| {
                 this.hire.model_open = false;
                 this.hire.model = id.to_string();
                 cx.notify();
             })));
         }
+        // As on the bot page: the catalog's list, else typed in, else said plainly.
+        let model_field = if !listed.is_empty() {
+            menu.into_any_element()
+        } else if model_typed(spec.as_ref()) {
+            probed("hire-model", self.hire.model_text.clone()).into_any_element()
+        } else {
+            probed(
+                "hire-model",
+                div().h(px(32.0)).flex().items_center().text_sm().text_color(theme.muted_foreground).child("Set in the agent itself"),
+            )
+            .into_any_element()
+        };
         let max = self.hire.max_tasks;
         let stepper = |label: &'static str, id: &'static str, delta: i32| {
             Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(move |this, _, _, cx| {
@@ -699,10 +764,10 @@ impl Shell {
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(
                 field_row(3)
-                    .child(field("Model", None, menu, theme))
+                    .child(field("Model", None, model_field, theme))
                     .child(field("Runs at most", None, runs, theme)),
             )
-            .when(agent == "claude", |this| {
+            .when(spec.as_ref().is_some_and(|spec| spec.caps.clean_settings), |this| {
                 this.child(user_setup_toggle(
                     "hire-user-setup",
                     self.hire.use_user_setup,
@@ -901,7 +966,7 @@ impl Shell {
         } else {
             company.profile(&self.new_fox.reports_to).map(|fox| format!("{}'s team", fox.name)).unwrap_or_else(|| "your team".into())
         };
-        let agent = self.agent_label(self.new_fox.agent.as_deref().unwrap_or("claude"));
+        let agent = self.agent_label(&self.hire_agent_id());
         // As many as the Skills list shows: Loomfox's own, then the ones linked from the library.
         let presets = self
             .hire

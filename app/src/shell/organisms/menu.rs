@@ -87,11 +87,45 @@ impl Agents {
         self.specs.iter().filter(|spec| spec.enabled && self.location(spec).is_none()).cloned().collect()
     }
 
-    /// The last agent started, else Claude Code, else the first available.
+    /// The last agent started, else the best recommended one installed, else the first
+    /// installed ([`catalog::default_agent`], as the command and the host pick).
     pub fn default_agent(&self) -> Option<AgentSpec> {
-        let available = self.available();
-        let by_id = |id: &str| available.iter().find(|spec| spec.id == id).cloned();
-        self.last.as_deref().and_then(by_id).or_else(|| by_id("claude")).or_else(|| available.first().cloned())
+        catalog::default_agent(&self.specs, &self.found, self.last.as_deref())
+    }
+
+    /// The agent id a worker runs: its own, else [`Self::default_agent`]'s; empty when it has
+    /// none and no agent is installed.
+    pub fn worker_agent(&self, own: &str) -> String {
+        match own.trim() {
+            "" => self.default_agent().map(|spec| spec.id).unwrap_or_default(),
+            own => own.to_string(),
+        }
+    }
+
+    pub fn spec(&self, id: &str) -> Option<&AgentSpec> {
+        self.specs.iter().find(|spec| spec.id == id)
+    }
+
+    /// What to say when no agent is installed.
+    pub fn no_agent(&self) -> String {
+        catalog::no_agent_message(&self.specs)
+    }
+
+    /// The agent to badge as recommended ([`catalog::recommended`]).
+    pub fn recommended(&self) -> Option<&AgentSpec> {
+        catalog::recommended(&self.specs, &self.found)
+    }
+
+    /// The agents a worker can be set to run, as the bot page and Hire list them: the installed
+    /// ones (custom agents included), in catalog order, as the + menu offers them; `current`
+    /// too when it isn't installed, so a worker's choice always shows. Before detection
+    /// finishes, every agent switched on.
+    pub fn for_workers(&self, current: &str) -> Vec<AgentSpec> {
+        self.specs
+            .iter()
+            .filter(|spec| spec.id == current || (spec.enabled && (!self.detected || self.location(spec).is_some())))
+            .cloned()
+            .collect()
     }
 }
 

@@ -506,13 +506,15 @@ mod live {
     const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
     const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
     const TIMEOUT: Duration = Duration::from_secs(10);
+    /// The Claude Code version sent when the installed one can't be read.
+    const CLAUDE_CODE_VERSION: &str = "2.1.0";
 
     pub struct Live;
 
     impl Source for Live {
         fn fetch(&self, agent: Agent, command: Option<&Path>) -> Fetched {
             match agent {
-                Agent::Claude => claude(),
+                Agent::Claude => claude(command),
                 Agent::Codex => match command {
                     Some(codex) => codex_usage(codex),
                     None => Fetched::new(Reading::NotInstalled),
@@ -577,7 +579,7 @@ mod live {
             Ok(out) if out.status.code() != Some(44) => return Credentials::Denied,
             _ => {},
         }
-        let file = config.unwrap_or_else(|| home().join(".claude")).join(".credentials.json");
+        let file = loomfox_core::agents::CLAUDE_HOME.resolve_with(&home(), config).join(".credentials.json");
         match std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) {
             Some(json) => Credentials::Found(json),
             None => Credentials::Missing,
@@ -588,7 +590,21 @@ mod live {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
     }
 
-    fn claude() -> Fetched {
+    /// The User-Agent Claude Code's own calls send: its installed version (`claude --version`,
+    /// read once per program), else the one this was written against.
+    fn claude_user_agent(command: Option<&Path>) -> String {
+        static VERSIONS: OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+        let version = command.and_then(|program| {
+            let mut known = VERSIONS.get_or_init(Default::default).lock().ok()?;
+            known
+                .entry(program.to_path_buf())
+                .or_insert_with(|| loomfox_agents::catalog::version(program, Duration::from_secs(4)))
+                .clone()
+        });
+        format!("claude-code/{}", version.as_deref().unwrap_or(CLAUDE_CODE_VERSION))
+    }
+
+    fn claude(command: Option<&Path>) -> Fetched {
         let credentials = match claude_credentials() {
             Credentials::Found(json) => json,
             Credentials::Missing => return Fetched::new(Reading::NotSignedIn),
@@ -606,7 +622,7 @@ mod live {
             oauth["rateLimitTier"].as_str().unwrap_or_default(),
         );
         let headers =
-            format!("Authorization: Bearer {token}\nanthropic-beta: oauth-2025-04-20\nUser-Agent: claude-code/2.1.0\n");
+            format!("Authorization: Bearer {token}\nanthropic-beta: oauth-2025-04-20\nUser-Agent: {}\n", claude_user_agent(command));
         match get(CLAUDE_USAGE_URL, &headers) {
             Reply::Ok(body) => Fetched::new(claude_reading(&body, plan)),
             other => other.into_fetched(),
@@ -698,7 +714,7 @@ mod live {
     }
 
     fn backend() -> Fetched {
-        let home = login_env().1.clone().unwrap_or_else(|| home().join(".codex"));
+        let home = loomfox_core::agents::CODEX_HOME.resolve_with(&home(), login_env().1.clone());
         let auth =
             std::fs::read(home.join("auth.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let Some(auth) = auth else { return Fetched::new(Reading::NotSignedIn) };

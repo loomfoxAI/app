@@ -420,6 +420,7 @@ impl Shell {
         for (input, field) in [
             (shell.ws.name.clone(), "name"),
             (shell.ws.role.clone(), "role"),
+            (shell.ws.model.clone(), "model"),
             (shell.ws.monthly.clone(), "monthly"),
             (shell.ws.per_task.clone(), "per_task"),
         ] {
@@ -809,12 +810,16 @@ impl Shell {
         }
         // The worker's model, instructions and connectors, ahead of the agent's own arguments.
         let mut launch = launch;
+        // For an agent with no flag for them, the worker's instructions: typed in once it starts.
+        let mut preface = None;
         if let (Launch::Agent(spec), Some(fox)) = (&mut launch, &tab_fox) {
             let skills = loomfox_host::dir().map(|dir| loomfox_core::session_skills::scratch(&dir));
             let session = skills.as_deref().zip(record.as_ref().map(|record| record.file.id.as_str()));
-            match loomfox_core::worker::session_args(&company.path, fox, &spec.id, &project.path.join("sessions"), session) {
-                Ok(extra) => {
-                    spec.args.splice(0..0, extra);
+            match loomfox_core::worker::session_args(&company.path, fox, &spec.id, spec.caps, &project.path.join("sessions"), session) {
+                Ok(setup) => {
+                    spec.args.splice(0..0, setup.args);
+                    // An agent that takes its prompt as an argument has it there already.
+                    preface = setup.preface.filter(|_| !loomfox_agents::catalog::takes_prompt(&spec.id));
                 },
                 Err(error) => eprintln!("loomfox: {fox}'s settings weren't applied: {error}"),
             }
@@ -829,6 +834,17 @@ impl Shell {
         // How a later app (after a quit or an update) puts the tab back: see `restore_tabs`.
         let meta = serde_json::json!({ "worktree": path.to_string_lossy(), "fox": tab_fox, "task": task_key });
         let view = cx.new(|cx| TerminalView::new(launch, cwd, env, record, meta, mono, cx));
+        if let Some(text) = preface {
+            // As the host types a first prompt in: after the agent has had time to draw.
+            let typed = view.downgrade();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let _ = typed.update(cx, |view, _| view.paste_text(&text));
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                let _ = typed.update(cx, |view, _| view.type_text("\r"));
+            })
+            .detach();
+        }
         self.add_terminal_tab(path, view, tab_fox, cx);
     }
 
@@ -915,6 +931,8 @@ impl Shell {
                             builtin: false,
                             enabled: true,
                             install: None,
+                            caps: &loomfox_core::agents::NONE,
+                            recommended: None,
                         }
                     }),
                 ),

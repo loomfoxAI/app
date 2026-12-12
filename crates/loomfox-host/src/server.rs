@@ -704,7 +704,7 @@ mod trust_tests {
 #[cfg(test)]
 mod choice_tests {
     use super::mark_choice;
-    use crate::wake::{ASKING, CODEX_ASKING};
+    use crate::wake::CODEX_ASKING;
     use loomfox_agents::SessionStatus;
     use loomfox_agents::session::{self, SessionEvent, append};
     use std::time::{Duration, Instant};
@@ -758,7 +758,7 @@ mod choice_tests {
         start(&file, "claude");
         append(&file, SessionEvent::Status { status: SessionStatus::Working, detail: None }).unwrap();
         mark_choice(&file, " Do you want to make this edit to README.md?\n ❯ 1. Yes\n   2. Yes, allow all edits\n   3. No\n");
-        assert_eq!(latest(&file), (Some(SessionStatus::NeedsYou), Some(ASKING.into())));
+        assert_eq!(latest(&file), (Some(SessionStatus::NeedsYou), Some("Claude Code is asking something".into())));
         mark_choice(&file, "⏺ Editing…\n────\n❯ \n");
         assert_eq!(latest(&file).0, Some(SessionStatus::Working));
 

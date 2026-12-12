@@ -861,14 +861,14 @@ pub fn claude_project_name(dir: &Path) -> String {
 }
 
 /// Deletes Claude Code's session folder for exactly the folder `worktree` (canonical, taken
-/// before it was removed): `~/.claude/projects/{name}`, only when it is a real folder directly
-/// in `~/.claude/projects`. Anything else is refused. Codex files its sessions by date, not by
+/// before it was removed): `projects/{name}` in Claude Code's folder ([`crate::agents::claude_home`]),
+/// only when it is a real folder directly in its `projects`. Anything else is refused. Codex files its sessions by date, not by
 /// folder, so nothing of Codex's is deleted.
 pub fn delete_claude_history(home: &Path, worktree: &Path) -> Result<bool, String> {
     if !worktree.is_absolute() {
         return Err("Only a full path names a worktree.".into());
     }
-    let projects = home.join(".claude/projects");
+    let projects = crate::agents::claude_home(home).join("projects");
     let Ok(base) = projects.real_path() else { return Ok(false) };
     let name = claude_project_name(worktree);
     if name.trim_matches('-').is_empty() {
@@ -983,8 +983,8 @@ pub fn measure(loomfox: &Loomfox, home: Option<&Path>) -> Usage {
     let parts = usage.task_worktrees + usage.own_worktrees + usage.run_logs + usage.archived_bots;
     usage.other = dir_size(loomfox.root()).saturating_sub(parts);
     if let Some(home) = home {
-        usage.claude_history = dir_size(&home.join(".claude/projects"));
-        usage.codex_history = dir_size(&home.join(".codex/sessions"));
+        usage.claude_history = dir_size(&crate::agents::claude_home(home).join("projects"));
+        usage.codex_history = dir_size(&crate::agents::codex_home(home).join("sessions"));
     }
     usage.free = free_space(loomfox.root());
     usage
@@ -1273,7 +1273,7 @@ mod tests {
         let worktree = dir.path().join("p/work/1-cart");
         std::fs::create_dir_all(&worktree).unwrap();
         let worktree = worktree.real_path().unwrap();
-        let projects = home.join(".claude/projects");
+        let projects = crate::agents::claude_home(&home).join("projects");
         let mine = projects.join(claude_project_name(&worktree));
         let neighbour = projects.join(format!("{}-2", claude_project_name(&worktree)));
         std::fs::create_dir_all(&mine).unwrap();

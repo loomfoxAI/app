@@ -161,8 +161,6 @@ impl SetupPath {
 
 /// How long an agent may take to print its version.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
-/// Recommended in this order, when found.
-const RECOMMENDED: [&str; 4] = ["claude", "codex", "gemini", "opencode"];
 
 /// One agent of the catalog, as found on the login shell's PATH.
 #[derive(Clone, Debug)]
@@ -171,6 +169,8 @@ pub(in crate::shell) struct AgentFound {
     pub name: String,
     pub path: Option<PathBuf>,
     pub version: Option<String>,
+    /// The catalog's recommendation order ([`catalog::AgentSpec::recommended`]).
+    pub recommended: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -213,7 +213,7 @@ pub(in crate::shell) fn scan_bring(home: &Path) -> Vec<BringSource> {
     let places: [(&'static str, &'static str, PathBuf); 3] = [
         ("Shared skills (skills.sh)", "", loomfox_core::skills::store(home).join("skills")),
         ("Claude Code skills", "claude", claude_skills),
-        ("Codex skills", "codex", home.join(".codex/skills")),
+        ("Codex skills", "codex", loomfox_core::agents::codex_home(home).join("skills")),
     ];
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut sources: Vec<BringSource> = Vec::new();
@@ -237,7 +237,7 @@ pub(in crate::shell) fn scan_bring(home: &Path) -> Vec<BringSource> {
     }
     let claude_md = claude_skills_parent(home).join("CLAUDE.md");
     let memory: Vec<PathBuf> =
-        [claude_md, home.join(".codex/AGENTS.md")].into_iter().filter(|path| path.is_file()).collect();
+        [claude_md, loomfox_core::agents::codex_home(home).join("AGENTS.md")].into_iter().filter(|path| path.is_file()).collect();
     if !memory.is_empty() {
         let shown = memory.iter().map(|path| short(path)).collect::<Vec<_>>().join(" · ");
         sources.push(BringSource { title: "Memory and instructions", agent: "claude", shown, items: memory, memory: true });
@@ -247,9 +247,7 @@ pub(in crate::shell) fn scan_bring(home: &Path) -> Vec<BringSource> {
 
 /// Claude Code's own folder: where its skills folder is.
 fn claude_skills_parent(home: &Path) -> PathBuf {
-    Target::by_agent("claude")
-        .and_then(|target| target.root(home).parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| home.join(".claude"))
+    loomfox_core::agents::claude_home(home)
 }
 
 /// Brings `items` into Loomfox's own folder (`{home}/.loomfox`): skills into `skills/`, memory
@@ -352,6 +350,7 @@ impl SetupStatus {
                 name: spec.name.clone(),
                 path: found.get(&spec.command).cloned().flatten(),
                 version: None,
+                recommended: spec.recommended,
             })
             .collect();
         std::thread::scope(|scope| {
@@ -422,8 +421,12 @@ impl SetupStatus {
         self.agents.iter().filter(|agent| agent.path.is_some())
     }
 
-    fn recommended(&self) -> &'static str {
-        RECOMMENDED.into_iter().find(|id| self.found().any(|agent| agent.id == *id)).unwrap_or("claude")
+    /// The best-ranked agent found, else the best-ranked of all (as [`catalog::recommended`]).
+    fn recommended(&self) -> &str {
+        fn best<'a>(list: impl Iterator<Item = &'a AgentFound>) -> Option<&'a AgentFound> {
+            list.filter(|agent| agent.recommended.is_some()).min_by_key(|agent| agent.recommended)
+        }
+        best(self.found()).or_else(|| best(self.agents.iter())).map(|agent| agent.id.as_str()).unwrap_or_default()
     }
 
     fn short(&self, path: &Path) -> String {
@@ -1243,13 +1246,13 @@ impl Shell {
             return;
         }
         let Some(company) = self.current_company() else { return };
-        let agent = self.onboarding.status.as_ref().map(|status| status.recommended()).unwrap_or("claude");
+        let agent = self.onboarding.status.as_ref().map(|status| status.recommended().to_string()).unwrap_or_default();
         let portrait = loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[CEO_PORTRAIT].to_vec()).ok();
         let new = loomfox_core::fox::NewFox {
             name: CEO_NAME.into(),
             role: CEO_ROLE.into(),
             reports_to: loomfox_core::fox::GOD.into(),
-            agent: agent.into(),
+            agent,
             portrait,
             soul: loomfox_core::fox::soul_starter(CEO_NAME),
             ..Default::default()
