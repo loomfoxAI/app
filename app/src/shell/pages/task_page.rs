@@ -2831,7 +2831,7 @@ impl Shell {
             .values()
             .flat_map(|set| set.tabs())
             .filter_map(OpenTab::browser)
-            .find(|view| view.read(cx).driver().is_some_and(|driver| driver.company == company && driver.fox == fox))
+            .find(|view| view.read(cx).driver().is_some_and(|driver| driver.company == company && driver.fox.as_ref() == Some(&fox)))
             .cloned()
     }
 
@@ -2907,7 +2907,7 @@ impl Shell {
                 .into_any_element(),
             None => {
                 let open = page_url.clone().map(|url| {
-                    let driver = Driver { company: company.path.clone(), fox: fox.clone(), name: name.clone(), task: Some(task.key.clone()) };
+                    let driver = Driver { company: company.path.clone(), fox: Some(fox.clone()), name: name.clone(), task: Some(task.key.clone()) };
                     probed(
                         "tp-browser-open",
                         Button::new("tp-browser-open", "Open its browser").size(ButtonSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
