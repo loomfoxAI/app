@@ -14,7 +14,7 @@ were fetched on 2026-12-03.
 | `opencode.svg` | OpenCode | Simple Icons 16.39.0 `icons/opencode.svg` | CC0-1.0 SVG data. Colour `#000000` (drawn light). |
 | `qwen.svg` | Qwen Code | Simple Icons 16.39.0 `icons/qwen.svg` | CC0-1.0 SVG data. Colour `#6950EF`. |
 | `codex.svg` | Codex | https://openai.com/favicon.svg | Simple Icons has no OpenAI icon. This is the mark's path from OpenAI's own favicon, unchanged, without the favicon's round background and CSS colour variables. Drawn light. |
-| `grok.svg` | Grok | https://grok.com/images/favicon.svg | Full-colour app icon, unchanged. Simple Icons has no Grok or xAI icon (its `x` icon is X the social network, not xAI). |
+| `grok.svg` | Grok | https://grok.com/images/favicon.svg | The mark's two paths from Grok's own favicon, unchanged, without the favicon's near-black tile (which vanished on the dark tile) and its blur filter. Drawn light. Simple Icons has no Grok or xAI icon (its `x` icon is X the social network, not xAI). |
 | `amp.svg` | Amp | https://ampcode.com/favicon.svg | Full-colour app icon, unchanged. Simple Icons' `amp` is AMP (the Google web framework), a different product. |
 | `droid.svg` | Factory Droid | https://factory.ai/favicon.svg | Full-colour icon, unchanged. |
 | `kiro.svg` | Kiro CLI | https://kiro.dev/icon.svg | Full-colour app icon, unchanged. |
