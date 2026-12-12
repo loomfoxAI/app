@@ -380,6 +380,15 @@ impl SetupStatus {
         self.link == CliLink::Linked && self.on_path == Some(true)
     }
 
+    /// Reads the skill folders again (a few small files), so a write shows at once instead of
+    /// waiting for a whole check, which may be busy or may have read them before the write.
+    pub fn refresh_skills(&mut self) {
+        for row in &mut self.skills {
+            row.state = agent_skill::state(&self.skills_home, row.target);
+            row.diff = agent_skill::diff_summary(&self.skills_home, row.target);
+        }
+    }
+
     pub fn skills_done(&self) -> bool {
         self.skills.iter().all(|row| matches!(row.state, SkillState::Current | SkillState::Linked))
     }
@@ -475,6 +484,9 @@ pub(in crate::shell) struct OnboardingUi {
     pub step: usize,
     pub status: Option<SetupStatus>,
     pub checking: bool,
+    /// A check was asked for while one ran: it runs again after, as that one may have read
+    /// things before they changed.
+    pub recheck: bool,
     pub skip_confirm: bool,
     pub rc_confirm: bool,
     /// The skill folder whose edited copy Replace would overwrite.
@@ -600,6 +612,32 @@ fn short_version(version: &str) -> String {
     format!("v{}", version.split('+').next().unwrap_or(version))
 }
 
+/// How an older copy's version (`0.1.2+1a2b3c4d`, or `older` / `unversioned` when it had none)
+/// relates to `build`'s: `Some(true)` the same app version (only the skills' build differs),
+/// `Some(false)` another, `None` not known.
+fn same_version(old: &str, build: &str) -> Option<bool> {
+    let version = |text: &str| text.split('+').next().filter(|v| v.starts_with(|c: char| c.is_ascii_digit())).map(str::to_string);
+    Some(version(old)? == version(build)?)
+}
+
+/// "Updated v0.1.2 → v0.1.3", "Updated to this build" (same version, newer skills), "Updated".
+fn updated_text(old: &str, build: &str) -> String {
+    match same_version(old, build) {
+        Some(false) => format!("Updated {} → {}", short_version(old), short_version(build)),
+        Some(true) => "Updated to this build".into(),
+        None => "Updated".into(),
+    }
+}
+
+/// "Update ready · v0.1.2 → v0.1.3", or "Update ready · newer v0.1.3 build" when only the build differs.
+fn ready_text(old: &str, build: &str) -> String {
+    match same_version(old, build) {
+        Some(false) => format!("Update ready · {} → {}", short_version(old), short_version(build)),
+        Some(true) => format!("Update ready · newer {} build", short_version(build)),
+        None => "Update ready".into(),
+    }
+}
+
 impl OnboardingUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         Self {
@@ -607,6 +645,7 @@ impl OnboardingUi {
             step: 0,
             status: None,
             checking: false,
+            recheck: false,
             skip_confirm: false,
             rc_confirm: false,
             replace_confirm: None,
@@ -648,17 +687,26 @@ impl Shell {
     /// Reads everything setup checks, off the UI thread, then shows what is due: on the first
     /// check, the flow (never set up) or nothing (the card shows itself while something is missing).
     pub(in crate::shell) fn check_setup(&mut self, cx: &mut Context<Self>) {
-        if !setup_enabled() || self.onboarding.checking {
+        if !setup_enabled() {
+            return;
+        }
+        if self.onboarding.checking {
+            self.onboarding.recheck = true;
             return;
         }
         self.onboarding.checking = true;
         let specs = if self.agents.specs.is_empty() { catalog::builtins() } else { self.agents.specs.clone() };
         let task = cx.background_executor().spawn(async move { SetupStatus::compute(specs) });
         cx.spawn(async move |this, cx| {
-            let status = task.await;
+            let mut status = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.onboarding.checking = false;
+                // The skills as they are now: one written during the check reads current.
+                status.refresh_skills();
                 this.onboarding.status = Some(status);
+                if std::mem::take(&mut this.onboarding.recheck) {
+                    this.check_setup(cx);
+                }
                 this.check_install_tools(cx);
                 if !this.onboarding.connect_after.is_empty() {
                     this.installed_then_connect(cx);
@@ -1295,6 +1343,9 @@ impl Shell {
                 if let Err(error) = writes_allowed().and_then(|()| agent_skill::install(&status.skills_home, target, false)) {
                     failed.push(error);
                 }
+                if let Some(status) = &mut self.onboarding.status {
+                    status.refresh_skills();
+                }
                 self.check_setup(cx);
             }
         }
@@ -1527,6 +1578,10 @@ impl Shell {
         }
         // What happened shows on each row now, not in a paragraph under them.
         self.onboarding.message = None;
+        // The rows' states from the disk now, so Update goes away with the write.
+        if let Some(status) = &mut self.onboarding.status {
+            status.refresh_skills();
+        }
         if !rows.is_empty() {
             let generation = self.onboarding.skill_run.as_ref().map_or(0, |run| run.generation + 1);
             let run = SkillRun { started: Default::default(), at: loomfox_core::time::now_secs(), rows, generation };
@@ -2742,14 +2797,14 @@ impl Shell {
                 Some(RowPhase::Installing) => ("Installing…".into(), false),
                 Some(RowPhase::Done(Ok(SkillOutcome::Installed))) => (format!("Installed {}", loomfox_core::time::ago(run.map_or(now, |run| run.at), now)), false),
                 Some(RowPhase::Done(Ok(SkillOutcome::Updated(old)))) => {
-                    (format!("Updated from {} · {}", short_version(old), loomfox_core::time::ago(run.map_or(now, |run| run.at), now)), false)
+                    (format!("{} · {}", updated_text(old, &build), loomfox_core::time::ago(run.map_or(now, |run| run.at), now)), false)
                 },
                 Some(RowPhase::Done(Err(_))) => ("Couldn't install".into(), true),
                 None => (
                     match &row.state {
                         SkillState::Missing => "Not installed".to_string(),
                         SkillState::Current => "Up to date".to_string(),
-                        SkillState::Outdated(old) => format!("Update ready · {} → {version}", short_version(old)),
+                        SkillState::Outdated(old) => ready_text(old, &build),
                         SkillState::New(names) => format!("{} · {}", agent_skill::new_label(names), names.join(", ")),
                         SkillState::Edited => {
                             let (theirs, ours) = row.diff.unwrap_or_default();
@@ -2900,10 +2955,9 @@ impl Shell {
             .children(summary.map(|summary| div().pt_2().child(summary).into_any_element()))
             .when(needs_install, |this| {
                 this.child(
-                    div().pt_2().child(probed(
+                    div().pt_2().flex().child(probed(
                         "setup-install-skills",
-                        Button::new("setup-install-skills", label)
-                            .on_click(cx.listener(|this, _, _, cx| this.install_skills(None, cx))),
+                        pill_button("setup-install-skills", label.into(), false, cx.listener(|this, _, _, cx| this.install_skills(None, cx))),
                     )),
                 )
             })
@@ -3826,6 +3880,15 @@ mod tests {
     fn skill_versions_show_without_the_build() {
         assert_eq!(short_version("0.1.0+c1115ef6"), "v0.1.0");
         assert_eq!(short_version("0.1.0"), "v0.1.0");
+    }
+
+    #[test]
+    fn an_update_between_builds_of_one_version_says_so() {
+        assert_eq!(updated_text("0.1.3+0d3f3d78", "0.1.3+f5e32ceb"), "Updated to this build");
+        assert_eq!(updated_text("0.1.2+0d3f3d78", "0.1.3+f5e32ceb"), "Updated v0.1.2 → v0.1.3");
+        assert_eq!(updated_text("unversioned", "0.1.3+f5e32ceb"), "Updated");
+        assert_eq!(ready_text("0.1.3+0d3f3d78", "0.1.3+f5e32ceb"), "Update ready · newer v0.1.3 build");
+        assert_eq!(ready_text("older", "0.1.3+f5e32ceb"), "Update ready");
     }
 
     #[test]

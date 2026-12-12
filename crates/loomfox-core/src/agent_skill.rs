@@ -482,6 +482,51 @@ mod tests {
         assert_eq!(state(home, CLAUDE), State::Outdated("unversioned".into()));
     }
 
+    /// An update from an older build of the same version (its stamp's version equal to this
+    /// app's, only the sha older) leaves every folder current, with nothing more to do.
+    #[test]
+    fn an_update_reads_current_after_and_a_second_is_a_no_op() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let version = env!("CARGO_PKG_VERSION");
+        for target in TARGETS {
+            for skill in SKILLS {
+                let file = target.file_of(home, skill);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                let old = format!("{}\nAn older line.\n", skill.source);
+                let (head, body) = split_front_matter(&old);
+                std::fs::write(&file, format!("{head}{STAMP}version={version} sha={} -->\n{body}", hash(&old))).unwrap();
+            }
+            assert_eq!(state(home, target), State::Outdated(format!("{version}+{}", hash(&format!("{}\nAn older line.\n", SOURCE)))));
+            assert!(state(home, target).wants_install());
+        }
+        for target in TARGETS {
+            install(home, target, false).unwrap();
+        }
+        let written: Vec<(PathBuf, String, std::time::SystemTime)> = TARGETS
+            .iter()
+            .flat_map(|target| SKILLS.map(|skill| target.file_of(home, skill)))
+            .map(|file| {
+                let text = std::fs::read_to_string(&file).unwrap();
+                let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+                (file, text, modified)
+            })
+            .collect();
+        for target in TARGETS {
+            assert_eq!(state(home, target), State::Current, "{} reads current after the update", target.id);
+            assert!(!state(home, target).wants_install(), "{} wants nothing more", target.id);
+        }
+        // Again, with nothing changed: nothing is written.
+        for target in TARGETS {
+            install(home, target, false).unwrap();
+            assert_eq!(state(home, target), State::Current);
+        }
+        for (file, text, modified) in written {
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), modified, "{} rewritten", file.display());
+        }
+    }
+
     #[test]
     fn links_are_never_written_through() {
         let home = tempfile::tempdir().unwrap();
