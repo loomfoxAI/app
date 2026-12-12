@@ -9,6 +9,7 @@ mod color;
 mod host_pty;
 mod keys;
 pub mod lanes;
+mod links;
 mod mouse;
 pub mod program_status;
 
@@ -30,6 +31,7 @@ use alacritty_terminal::vte::ansi::{CursorShape as VteCursorShape, Processor};
 pub use color::{Palette, Rgb, TermColor, rgb};
 pub use host_pty::{HostPty, PtyExit, PtyInput, PtyOutput, PtyProcess};
 pub use keys::{KeyInput, key_to_bytes};
+pub use links::{Link, is_openable};
 pub use mouse::{MouseButton, MouseMode, MouseModifiers, MouseReport, MouseTracking, encode_mouse};
 pub use program_status::{BlockedKind, ProgramState, ProgramStatus};
 
@@ -193,6 +195,9 @@ pub struct CellSnapshot {
     pub wide: bool,
     /// The second half of a double-width character: draw nothing.
     pub spacer: bool,
+    /// The OSC 8 hyperlink on this cell: 0 for none, else its place in [`Snapshot::links`]
+    /// plus one.
+    pub link: u16,
 }
 
 impl Default for CellSnapshot {
@@ -207,6 +212,7 @@ impl Default for CellSnapshot {
             strikeout: false,
             wide: false,
             spacer: false,
+            link: 0,
         }
     }
 }
@@ -222,6 +228,10 @@ pub struct Snapshot {
     pub display_offset: usize,
     /// DECCKM, for [`key_to_bytes`].
     pub app_cursor: bool,
+    /// The URIs of the OSC 8 hyperlinks on screen, one per link: see [`CellSnapshot::link`].
+    pub links: Vec<String>,
+    /// For each row, whether it soft-wraps into the next.
+    pub wrapped: Vec<bool>,
 }
 
 impl Snapshot {
@@ -441,6 +451,9 @@ impl Terminal {
         let lines = term.screen_lines();
         let offset = content.display_offset as i32;
         let mut rows = vec![vec![CellSnapshot::default(); cols]; lines];
+        let mut wrapped = vec![false; lines];
+        let mut links = Vec::new();
+        let mut link_ids = HashMap::new();
         for indexed in content.display_iter {
             let row = indexed.point.line.0 + offset;
             let col = indexed.point.column.0;
@@ -460,6 +473,20 @@ impl Terminal {
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
+            if flags.contains(Flags::WRAPLINE) {
+                wrapped[row as usize] = true;
+            }
+            let spacer = flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+            let link = match cell.hyperlink() {
+                // Past u16::MAX distinct links on one screen, the rest go without.
+                Some(hyperlink) => *link_ids.entry(hyperlink).or_insert_with_key(|hyperlink| {
+                    links.push(hyperlink.uri().to_string());
+                    u16::try_from(links.len()).unwrap_or(0)
+                }),
+                // A wide character's spacer belongs to the character's link.
+                None if flags.contains(Flags::WIDE_CHAR_SPACER) && col > 0 => rows[row as usize][col - 1].link,
+                None => 0,
+            };
             rows[row as usize][col] = CellSnapshot {
                 c: if flags.contains(Flags::HIDDEN) { ' ' } else { cell.c },
                 fg,
@@ -469,7 +496,8 @@ impl Terminal {
                 underline: flags.intersects(Flags::ALL_UNDERLINES),
                 strikeout: flags.contains(Flags::STRIKEOUT),
                 wide: flags.contains(Flags::WIDE_CHAR),
-                spacer: flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+                spacer,
+                link,
             };
         }
         let cursor_row = content.cursor.point.line.0 + offset;
@@ -490,6 +518,8 @@ impl Terminal {
             cursor,
             display_offset: content.display_offset,
             app_cursor: content.mode.contains(TermMode::APP_CURSOR),
+            links,
+            wrapped,
         }
     }
 
@@ -847,6 +877,52 @@ mod remote_tests {
         let events = drain(&mut terminal);
         assert!(events.contains(&TermEvent::Bell), "{events:?}");
         assert!(events.contains(&TermEvent::CommandFinished(Some(2))), "{events:?}");
+    }
+
+    fn screen(output: &[u8], cols: u16) -> Snapshot {
+        let size = GridSize { cols, rows: 6, ..GridSize::default() };
+        let (terminal, mut feed) = Terminal::remote(Arc::new(Recorder::default()), 1, "sh", size);
+        feed.output(output);
+        terminal.snapshot()
+    }
+
+    #[test]
+    fn an_osc8_link_comes_through_the_snapshot() {
+        let snapshot = screen(b"go \x1b]8;;https://loomfox.ai/docs\x1b\\the docs\x1b]8;;\x1b\\ now", 40);
+        assert_eq!(snapshot.text().lines().next(), Some("go the docs now"));
+        assert_eq!(snapshot.links, ["https://loomfox.ai/docs"]);
+        assert_eq!(snapshot.rows[0][2].link, 0);
+        assert_ne!(snapshot.rows[0][3].link, 0);
+        let link = snapshot.link_at(0, 7).expect("a link under 'docs'");
+        assert_eq!(link, Link { uri: "https://loomfox.ai/docs".into(), start: (0, 3), end: (0, 10) });
+        assert_eq!(snapshot.link_at(0, 12), None);
+    }
+
+    #[test]
+    fn an_osc8_link_wins_over_the_url_in_its_text() {
+        let snapshot = screen(b"\x1b]8;;https://real.dev/\x07https://shown.dev/\x1b]8;;\x07", 40);
+        assert_eq!(snapshot.link_at(0, 4).map(|link| link.uri).as_deref(), Some("https://real.dev/"));
+    }
+
+    #[test]
+    fn a_link_with_another_scheme_is_ignored() {
+        let snapshot = screen(b"\x1b]8;;javascript:alert(1)\x07click\x1b]8;;\x07 ssh://host", 40);
+        assert_eq!(snapshot.links, ["javascript:alert(1)"]);
+        assert_eq!(snapshot.link_at(0, 1), None);
+        assert_eq!(snapshot.link_at(0, 8), None);
+    }
+
+    #[test]
+    fn a_plain_url_is_found_across_a_wrap_without_its_trailing_punctuation() {
+        // 20 columns: the URL wraps from the first row into the second.
+        let snapshot = screen(b"see (https://example.com/a/very/long/path). ok\r\nhttp://b.io", 20);
+        assert!(snapshot.wrapped[0], "{}", snapshot.text());
+        let link = snapshot.link_at(1, 3).expect("a link on the wrapped part");
+        assert_eq!(link.uri, "https://example.com/a/very/long/path");
+        assert_eq!((link.start, link.end), ((0, 5), (2, 0)));
+        assert_eq!(snapshot.link_at(0, 6), Some(link));
+        assert_eq!(snapshot.link_at(0, 2), None);
+        assert_eq!(snapshot.link_at(3, 0).map(|link| link.uri).as_deref(), Some("http://b.io"));
     }
 }
 
