@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(CLAUDE_HOME.resolve_with(home, None), Path::new("/home/me/.claude"));
         // An absolute path on every platform ("/data/codex" has no drive letter on Windows).
         let data = std::env::temp_dir().join("codex");
-        assert_eq!(CODEX_HOME.resolve_with(home, Some(data.clone().into_os_string())), data);
+        assert_eq!(CODEX_HOME.resolve_with(home, Some(data.clone())), data);
         assert_eq!(CODEX_HOME.resolve_with(home, Some("relative".into())), Path::new("/home/me/.codex"));
     }
 
