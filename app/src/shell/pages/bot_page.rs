@@ -571,13 +571,14 @@ fn titled(title: impl Into<SharedString>, note: Option<String>, theme: &Theme) -
 fn rows(items: Vec<AnyElement>, theme: &Theme) -> Div {
     let last = items.len().saturating_sub(1);
     div().flex().flex_col().children(
-        items.into_iter().enumerate().map(|(ix, row)| div().when(ix < last, |this| this.border_b_1().border_color(theme.border)).child(row)),
+        items.into_iter().enumerate().map(|(ix, row)| div().w_full().min_w_0().when(ix < last, |this| this.border_b_1().border_color(theme.border)).child(row)),
     )
 }
 
 /// A table's header row: its column names over their widths (None: the column that grows).
-/// A table's column names. A column with no width takes what is left, at least [`MIN_TITLE`];
-/// the ones named in `shrink` give up width first when the window is narrow.
+/// A table's column names. A column with no width takes what is left, at least [`MIN_TITLE`]
+/// (shared evenly, from nothing, when it is named in `shrink`); the fixed ones named in `shrink`
+/// give up width first when the window is narrow.
 fn header_row(columns: &[(&'static str, Option<f32>)], shrink: &[&str], theme: &Theme) -> AnyElement {
     div()
         .flex()
@@ -592,6 +593,7 @@ fn header_row(columns: &[(&'static str, Option<f32>)], shrink: &[&str], theme: &
         .children(columns.iter().map(|(name, width)| match width {
             Some(width) if shrink.contains(name) => cell(*width).flex_shrink(1.0).truncate().child(*name),
             Some(width) => cell(*width).child(*name),
+            None if shrink.contains(name) => div().flex_1().min_w_0().truncate().child(*name),
             None => div().flex_1().min_w(px(MIN_TITLE)).child(*name),
         }))
         .into_any_element()
@@ -605,6 +607,14 @@ fn cell(width: f32) -> Div {
 
 fn mono_text(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).truncate().child(text.into())
+}
+
+/// A segmented choice on the bot page (the Tasks filter, the budget's alert and what happens when
+/// it runs out): the picked one filled grey, as on the boards, the others outlined.
+fn choice(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    pill_chip(id, text, false, theme)
+        .when(on, |this| this.bg(gpui::rgb(0x232326)).border_color(gpui::rgb(0x4a4a4e)).text_color(theme.foreground))
+        .when(!on, |this| this.text_color(theme.muted_foreground))
 }
 
 fn link(id: &'static str, label: impl Into<SharedString>) -> Button {
@@ -915,7 +925,14 @@ impl Shell {
         );
         let id = fox.id.clone();
         let agent = if fox.agent.is_empty() { "Default".to_string() } else { self.agent_label(&fox.agent) };
-        let agent = if data.model.is_empty() { agent } else { format!("{agent} · {}", data.model) };
+        // "Claude Code · Opus 5.5", the model muted as on the board.
+        let agent = div()
+            .flex()
+            .flex_wrap()
+            .gap_x_1()
+            .child(agent)
+            .when(!data.model.is_empty(), |this| this.child(div().text_color(theme.muted_foreground).child(format!("· {}", model_name(&data.model)))))
+            .into_any_element();
         let identity_row = |label: &'static str, value: AnyElement| {
             div()
                 .flex()
@@ -940,7 +957,7 @@ impl Shell {
         let mut identity = vec![
             identity_row("Role", text(fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "No role".into()))),
             identity_row("Reports to", reports),
-            identity_row("Agent", text(agent)),
+            identity_row("Agent", agent),
         ];
         if let Some(joined) = data.joined {
             identity.push(identity_row("Joined", text(short_date(&loomfox_core::time::local(joined).date))));
@@ -1066,6 +1083,7 @@ impl Shell {
                 }
                 let line = div()
                     .id(("worker-note", row))
+                    .w_full()
                     .flex()
                     .items_start()
                     .gap_3()
@@ -1078,8 +1096,8 @@ impl Shell {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().child(note.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(source(level))),
+                            .child(div().w_full().text_sm().child(note.clone()))
+                            .child(div().w_full().text_xs().text_color(theme.muted_foreground).child(source(level))),
                     );
                 // The bot's and its company's notes open for editing; the globe's are read here.
                 if level == Level::Globe {
@@ -1317,13 +1335,15 @@ impl Shell {
                     .py_2p5()
                     .child(crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0))
                     .child(
-                        cell(200.0)
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .child(div().text_sm().truncate().child(connector.name.clone()))
                             .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(where_line(connector))),
                     )
-                    .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).child(what_for(connector)))
+                    .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).line_clamp(2).child(what_for(connector)))
                     .child(cell(150.0).child(menu))
                     .child(
                         cell(LAST_USED_W).flex().flex_col().text_xs().text_color(theme.muted_foreground).map(|this| {
@@ -1386,8 +1406,8 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(header_row(
-                        &[("", Some(28.0)), ("Connector", Some(200.0)), ("What for", None), ("Access", Some(150.0)), ("Last used", Some(LAST_USED_W))],
-                        &[],
+                        &[("", Some(28.0)), ("Connector", None), ("What for", None), ("Access", Some(150.0)), ("Last used", Some(LAST_USED_W))],
+                        &["Connector", "What for"],
                         theme,
                     ))
                     .child(rows(rows_have, theme))
@@ -1423,7 +1443,7 @@ impl Shell {
             if recent.is_empty() { div().p_4().child(quiet("Nothing yet. Its runs' calls to these show here.", theme)) } else { rows(recent, theme) },
             theme,
         );
-        columns(left, recent)
+        columns_at(left, recent, 300.0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1443,7 +1463,7 @@ impl Shell {
         let chip = |filter_to: TaskFilter, label: &'static str, n: usize, cx: &mut Context<Self>| {
             probed(
                 format!("worker-tasks-{}", label.to_lowercase()),
-                pill_chip(("worker-tasks", filter_to as usize), format!("{label}  {n}"), filter == filter_to, theme).on_click(cx.listener(
+                choice(("worker-tasks", filter_to as usize), format!("{label}  {n}"), filter == filter_to, theme).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.co.bot.tasks = filter_to;
                         cx.notify();
@@ -1451,7 +1471,7 @@ impl Shell {
                 )),
             )
         };
-        let assign_id = fox.id.clone();
+        let (assign_id, pending) = (fox.id.clone(), fox.pending);
         let bar = div()
             .flex()
             .items_center()
@@ -1462,9 +1482,18 @@ impl Shell {
             .child(div().flex_1())
             .child(probed(
                 "worker-tasks-assign",
-                outline("worker-tasks-assign", "Assign task").disabled(fox.pending).on_click(cx.listener(move |this, _, window, cx| {
-                    this.new_task_for(Some(assign_id.clone()), window, cx)
-                })),
+                // The board's white primary pill, as the header's.
+                chalk_button(
+                    "worker-tasks-assign",
+                    "Assign task",
+                    cx.listener(move |this, _, window, cx| {
+                        if !pending {
+                            this.new_task_for(Some(assign_id.clone()), window, cx);
+                        }
+                    }),
+                )
+                .h(px(28.0))
+                .when(pending, |this| this.opacity(0.5).cursor_default()),
             ));
         let reviewer = if manager_name(company, fox) == "You" { "your".to_string() } else { format!("{}’s", manager_name(company, fox)) };
         let mut shown: Vec<(&WorktreeRow, &TaskRow, Option<&RunView>, TaskState)> = tasks
@@ -1617,7 +1646,7 @@ impl Shell {
             .enumerate()
             .map(|(ix, run)| {
                 let session = &run.session;
-                let (glyph, word, task, took_secs, running) = face(run);
+                let (glyph, word, task, took_secs, _) = face(run);
                 let file = session.file.clone();
                 let flow = flows[ix].as_ref().map(|flow| flow.label()).unwrap_or_default();
                 div()
@@ -1629,9 +1658,9 @@ impl Shell {
                     .px_4()
                     .h(px(44.0))
                     .cursor_pointer()
-                    .when(running, |this| this.bg(brand::fox_orange().opacity(0.06)))
-                    .when(ix == picked, |this| this.bg(theme.accent))
-                    .hover(|this| this.bg(theme.accent))
+                    // The run the card shows, warm as on the board; a live one keeps its spinner.
+                    .when(ix == picked, |this| this.bg(brand::fox_orange().opacity(0.07)))
+                    .when(ix != picked, |this| this.hover(|this| this.bg(theme.accent)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.co.bot.run = Some(file.clone());
                         cx.notify();
@@ -1706,8 +1735,9 @@ impl Shell {
         );
         let Some(run) = listed.get(picked) else { return list.into_any_element() };
         let session = &run.session;
-        let (glyph, word, task, took_secs, _) = face(run);
+        let (glyph, word, task, took_secs, running) = face(run);
         let flow = flows[picked].as_ref();
+        let live = company.home.runs.iter().find(|live| live.file == session.file).filter(|_| running).cloned();
         let number = data.run_numbers.get(&session.file).map(|n| format!("Run #{n} · ")).unwrap_or_default();
         let by = match flow {
             Some(flow) if flow.run.slot.is_some() => format!(" · by schedule, {}", flow.label()),
@@ -1757,7 +1787,18 @@ impl Shell {
                     ))
                 },
                 None => this,
+            })
+            .when_some(live, |this, live| {
+                // The same Stop as Home's: it asks first, then ends the session.
+                this.child(probed(
+                    "worker-run-stop",
+                    outline("worker-run-stop", "Stop run").on_click(cx.listener(move |this, _, _, cx| {
+                        this.co.stop = Some(live.clone());
+                        cx.notify();
+                    })),
+                ))
             });
+        let steps = flow.map(|flow| self.run_steps(company, flow, theme, cx));
         let card = boxed(
             div()
                 .flex()
@@ -1778,6 +1819,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_3()
+                .children(steps)
                 .child(div().text_sm().text_color(theme.muted_foreground).child(facts.join(" · ")))
                 .when_some(said, |this, said| this.child(div().text_sm().child(said)))
                 .when_some(handed, |this, handed| {
@@ -1787,6 +1829,70 @@ impl Shell {
             theme,
         );
         div().flex().flex_col().gap_4().child(crate::shell::templates::companies::probed_wide("worker-run-card", card)).child(list).into_any_element()
+    }
+
+    /// A workflow run's steps left to right, as the Runs board draws them: each step's state
+    /// ("Done 9:40", the live step's own words, "Waits for Wren"), its title and who takes it.
+    /// The step this run is stays lit.
+    fn run_steps(&self, company: &CompanyView, flow: &FromWorkflow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let who = |step: &loomfox_core::workflow::Step| match &step.who {
+            loomfox_core::workflow::Who::You => "You".to_string(),
+            who => who
+                .workers()
+                .iter()
+                .map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| (*id).to_string()))
+                .collect::<Vec<_>>()
+                .join(" or "),
+        };
+        let last = flow.workflow.steps.len().saturating_sub(1);
+        let cards = flow.workflow.steps.iter().enumerate().map(|(ix, step)| {
+            let taken = flow.run.steps.iter().rev().find(|taken| taken.step == ix);
+            let (glyph, word) = match taken {
+                Some(taken) => match taken.ended.as_deref().and_then(loomfox_core::time::parse_rfc3339) {
+                    Some(at) => (Glyph::Done, format!("Done {}", loomfox_core::time::local(at).hm)),
+                    None => match flow.run.status {
+                        workflow_run::Status::Running => (Glyph::Working, "Working".to_string()),
+                        workflow_run::Status::WaitingYou => (Glyph::NeedsYou, "Needs you".to_string()),
+                        workflow_run::Status::Paused => (Glyph::Paused, "Paused".to_string()),
+                        workflow_run::Status::Stopped => (Glyph::Stopped, "Stopped".to_string()),
+                        workflow_run::Status::Failed => (Glyph::Failed, "Failed".to_string()),
+                        workflow_run::Status::Done => (Glyph::Done, "Done".to_string()),
+                    },
+                },
+                None if flow.run.status.finished() => (Glyph::Queued, "Not taken".to_string()),
+                None => (Glyph::Queued, match ix.checked_sub(1).and_then(|before| flow.workflow.steps.get(before)) {
+                    Some(before) => format!("Waits for {}", who(before)),
+                    None => "Waiting".to_string(),
+                }),
+            };
+            let this_one = ix == flow.step.step;
+            let card = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(if this_one { brand::fox_orange().opacity(0.35) } else { theme.border })
+                .bg(if this_one { brand::fox_orange().opacity(0.06) } else { brand::panel() })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
+                        .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-run-step-{ix}"), theme, cx))
+                        .child(div().truncate().child(word)),
+                )
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(step.title.clone()))
+                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(who(step)));
+            let arrow = (ix < last).then(|| div().flex_none().text_xs().text_color(theme.muted_foreground).child("→"));
+            div().flex_1().min_w_0().flex().items_center().gap_2().child(card).children(arrow)
+        });
+        crate::shell::templates::companies::probed_wide("worker-run-steps", div().flex().items_stretch().gap_2().children(cards))
     }
 
     /// Each task cost line's short id and title (else the key), and where the task stands now
@@ -1884,12 +1990,11 @@ impl Shell {
             .enumerate()
             .map(|(ix, spend)| {
                 let name = if spend.agent.is_empty() { "Unknown agent".to_string() } else { self.agent_label(&spend.agent) };
-                // "Sonnet 5.5": the price list's name less "Claude", else the id as written.
                 let models = spend
                     .models
                     .iter()
                     .take(2)
-                    .map(|model| usage::price(model).map(|price| price.name.trim_start_matches("Claude ").to_string()).unwrap_or_else(|| model.clone()))
+                    .map(|model| model_name(model))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let line = if models.is_empty() { format!("{} tokens", tokens(spend.tokens)) } else { format!("{} tokens · {models}", tokens(spend.tokens)) };
@@ -1931,23 +2036,16 @@ impl Shell {
                     .px_4()
                     .h(px(40.0))
                     .child(cell(64.0).child(mono_text(id.clone(), theme)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().min_w_0().text_sm().truncate().child(title.clone()))
-                            .when_some(state.as_ref(), |this, state| {
-                                let glyph = Glyph::of(state);
-                                this.child(probed(
-                                    format!("worker-cost-task-{ix}-{}", glyph.name()),
-                                    crate::shell::glyph_mark(glyph, 12.0, format!("worker-cost-task-{ix}"), theme, cx),
-                                ))
-                            }),
-                    )
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(cents(*usd)))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(title.clone()))
+                    // Where the task stands, in a column of its own as on the board.
+                    .child(cell(16.0).flex().justify_center().when_some(state.as_ref(), |this, state| {
+                        let glyph = Glyph::of(state);
+                        this.child(probed(
+                            format!("worker-cost-task-{ix}-{}", glyph.name()),
+                            crate::shell::glyph_mark(glyph, 12.0, format!("worker-cost-task-{ix}"), theme, cx),
+                        ))
+                    }))
+                    .child(cell(64.0).flex().justify_end().text_sm().font_weight(FontWeight::MEDIUM).child(cents(*usd)))
                     .into_any_element()
             })
             .collect();
@@ -2173,7 +2271,7 @@ impl Shell {
             let alert = line().child(label("Alert me at")).child(div().flex().flex_wrap().gap_2().children([50u64, 60, 70, 80, 90, 100].into_iter().map(|pct| {
                 probed(
                     format!("worker-alert-{pct}"),
-                    pill_chip(("worker-alert", pct as usize), format!("{pct}%"), budget.soft_pct == pct, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    choice(("worker-alert", pct as usize), format!("{pct}%"), budget.soft_pct == pct, theme).on_click(cx.listener(move |this, _, _, cx| {
                         this.bot_save("the alert", cx, move |co, id| loomfox_core::fox::set_budget_alert(co, id, pct));
                     })),
                 )
@@ -2189,7 +2287,7 @@ impl Shell {
                     let key = on_limit.key();
                     probed(
                         format!("worker-stop-{key}"),
-                        pill_chip(("worker-stop", on_limit as usize), words, budget.on_limit == on_limit, theme).on_click(cx.listener(move |this, _, _, cx| {
+                        choice(("worker-stop", on_limit as usize), words, budget.on_limit == on_limit, theme).on_click(cx.listener(move |this, _, _, cx| {
                             if on_limit == OnLimit::KeepGoing && this.bot_over_budget() {
                                 // Keep going ends the stop the budget made.
                                 let id = this.co.bot.fox.clone();
@@ -2207,7 +2305,7 @@ impl Shell {
         }
         let save = probed(
             "worker-budget-save",
-            Button::new("worker-budget-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
+            chalk_button("worker-budget-save", "Save", cx.listener(|this, _, _, cx| {
                 let Some(text) = this.co.bot.monthly.as_ref().map(|input| input.read(cx).text().trim().trim_start_matches('$').to_string()) else { return };
                 match text.parse::<f64>() {
                     Ok(usd) if this.bot_over_budget() => {
@@ -2246,7 +2344,18 @@ impl Shell {
                             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(dollars(total)))
                             .child(div().text_sm().text_color(theme.muted_foreground).child(format!("of {} this month", dollars(company_budget.monthly_usd)))),
                     )
-                    .child(Progress::new(pct as f32))
+                    // The company's spend, and this bot's share of it lit from the left.
+                    .child({
+                        let share = if company_budget.monthly_usd > 0.0 { (spent / company_budget.monthly_usd).clamp(0.0, 1.0) } else { 0.0 };
+                        div()
+                            .relative()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(theme.border)
+                            .overflow_hidden()
+                            .child(div().absolute().top_0().left_0().h_full().w(gpui::relative(pct as f32 / 100.0)).bg(brand::fox_orange().opacity(0.45)))
+                            .child(div().absolute().top_0().left_0().h_full().w(gpui::relative(share as f32)).bg(brand::fox_orange()))
+                    })
                     .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
                         "{} is {} of it · {} left for every bot",
                         fox.name,
@@ -2315,6 +2424,11 @@ fn from_workflow<'a>(
     })
 }
 
+/// "Sonnet 5.5": the price list's name less "Claude", else the id as written.
+fn model_name(model: &str) -> String {
+    usage::price(model).map(|price| price.name.trim_start_matches("Claude ").to_string()).unwrap_or_else(|| model.to_string())
+}
+
 /// Identity's "This month": "14 tasks done · 92% approved first time".
 fn month_line(done: usize, first_time: usize) -> String {
     let tasks = if done == 1 { "1 task done".to_string() } else { format!("{done} tasks done") };
@@ -2334,12 +2448,17 @@ fn cost_days(days: usize, today: Option<usize>) -> usize {
 }
 
 fn columns(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
+    columns_at(left, right, 340.0)
+}
+
+/// [`columns`] with the right one `width` wide: Connectors' is 300, as on its board.
+fn columns_at(left: impl IntoElement, right: impl IntoElement, width: f32) -> AnyElement {
     div()
         .flex()
         .items_start()
         .gap_4()
         .child(div().flex_1().min_w_0().child(left))
-        .child(div().w(px(340.0)).flex_none().child(right))
+        .child(div().w(px(width)).flex_none().child(right))
         .into_any_element()
 }
 
@@ -2350,7 +2469,7 @@ fn halves(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
         .items_start()
         .gap_4()
         .child(div().flex_1().min_w_0().child(left))
-        .child(div().w(px(440.0)).flex_none().min_w_0().child(right))
+        .child(div().w(px(420.0)).flex_none().min_w_0().child(right))
         .into_any_element()
 }
 
