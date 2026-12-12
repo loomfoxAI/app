@@ -45,17 +45,15 @@ pub(in crate::shell) fn card(tone: CardTone, theme: &Theme) -> Div {
         .bg(fill)
 }
 
-/// A card's title and the mono line under it.
-pub(in crate::shell) fn card_text(title: impl Into<SharedString>, line: Option<String>, theme: &Theme) -> Div {
+/// A card's title and the mono line under it (each plain or selectable text).
+pub(in crate::shell) fn card_text(title: impl IntoElement, line: Option<AnyElement>, theme: &Theme) -> Div {
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
-        .child(div().text_sm().truncate().child(title.into()))
-        .children(line.filter(|line| !line.is_empty()).map(|line| {
-            div().text_xs().text_color(theme.muted_foreground).truncate().child(line)
-        }))
+        .child(div().text_sm().truncate().child(title))
+        .children(line.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line)))
 }
 
 /// A round mark with one character on it (× for a failure, $ for money), in `color`.
