@@ -53,8 +53,9 @@ pub fn new_conversation_id() -> String {
 }
 
 /// The arguments that start a session's agent again in its place, from those its start record
-/// kept: with its resume flag and conversation id when it has both (and no id set at launch
-/// again); else as first started, fresh. Whether it resumes.
+/// kept, never with the id it was given at launch (that conversation exists now): with its
+/// resume flag and conversation id when it has both; else as first started, fresh, and
+/// [`plan`] gives it a new id. Whether it resumes.
 pub fn resume_args(caps: &Caps, recorded: &[String], conversation: Option<&str>) -> (Vec<String>, bool) {
     let mut args = Vec::new();
     let mut given = recorded.iter();
@@ -66,7 +67,7 @@ pub fn resume_args(caps: &Caps, recorded: &[String], conversation: Option<&str>)
         args.push(arg.clone());
     }
     let Some(id) = conversation.filter(|id| !id.is_empty()) else {
-        return (recorded.to_vec(), false);
+        return (args, false);
     };
     match caps.resume {
         Resume::Flag(flag) => {
@@ -77,7 +78,7 @@ pub fn resume_args(caps: &Caps, recorded: &[String], conversation: Option<&str>)
             args.splice(0..0, [word.to_string(), id.to_string()]);
             (args, true)
         },
-        Resume::None => (recorded.to_vec(), false),
+        Resume::None => (args, false),
     }
 }
 
@@ -209,7 +210,14 @@ pub fn plan(agent: Option<&AgentSpec>, cwd: PathBuf, mut env: HashMap<String, St
     let mut conversation = None;
     let chosen = agent.and_then(|agent| {
         let flag = agent.caps.session_id_flag?;
-        let told = agent.args.iter().any(|arg| arg == flag || arg == "--resume" || arg == "-r" || arg == "--continue" || arg == "-c");
+        let resume = match agent.caps.resume {
+            Resume::Flag(word) | Resume::Subcommand(word) => Some(word),
+            Resume::None => None,
+        };
+        let told = agent
+            .args
+            .iter()
+            .any(|arg| arg == flag || Some(arg.as_str()) == resume || arg == "--resume" || arg == "-r" || arg == "--continue" || arg == "-c");
         if told || session.is_none() {
             return None;
         }
@@ -469,7 +477,8 @@ mod tests {
         use loomfox_core::agents;
         let recorded: Vec<String> = ["--session-id", "a-b", "--model", "haiku"].map(String::from).to_vec();
         assert_eq!(resume_args(&agents::CLAUDE, &recorded, Some("a-b")), (["--resume", "a-b", "--model", "haiku"].map(String::from).to_vec(), true));
-        assert_eq!(resume_args(&agents::CLAUDE, &recorded, None), (recorded.clone(), false));
+        let fresh = ["--model", "haiku"].map(String::from).to_vec();
+        assert_eq!(resume_args(&agents::CLAUDE, &recorded, None), (fresh, false), "never the id of a conversation that exists");
         let codex: Vec<String> = ["-m", "gpt-6"].map(String::from).to_vec();
         assert_eq!(resume_args(&agents::CODEX, &codex, Some("t-1")), (["resume", "t-1", "-m", "gpt-6"].map(String::from).to_vec(), true));
         assert_eq!(resume_args(&agents::NONE, &codex, Some("t-1")), (codex.clone(), false), "an agent that can't resume starts fresh");

@@ -57,11 +57,19 @@ pub enum SessionEvent {
     },
     /// The program went with the session host and was started again in its place, in this same
     /// session (and run): an exit line before this one doesn't count. `restored`: it resumed its
-    /// own conversation; otherwise it started fresh.
+    /// own conversation. Files from before [`SessionEvent::Restarted`] also have `false` here for
+    /// a fresh start.
     Resumed {
         cmd: String,
         restored: bool,
         /// A fresh start's new conversation id, when Loomfox chose it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+    },
+    /// Like [`SessionEvent::Resumed`], but no conversation id was known: its agent started a
+    /// new conversation in its place (`conversation`, when Loomfox chose its id).
+    Restarted {
+        cmd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation: Option<String>,
     },
@@ -123,19 +131,49 @@ pub fn latest_status(records: &[Record]) -> Option<SessionStatus> {
     })
 }
 
-/// The agent's conversation id: the last one it reported, else the one chosen at its start.
+/// The agent's conversation id, the newest word on it first: the one it reported (Codex's
+/// thread id), its transcript's name (Claude Code's `{id}.jsonl`, which also follows a
+/// `/clear`), the one Loomfox chose for a fresh start after the host went, else the one at its
+/// start: chosen then, or given as `--session-id` in its arguments or command line (files from
+/// before the start kept it).
 pub fn conversation(records: &[Record]) -> Option<String> {
     for record in records.iter().rev() {
         match &record.event {
             SessionEvent::Conversation { id } => return Some(id.clone()),
-            // A fresh start after the host went has its own conversation from then on.
-            SessionEvent::Resumed { restored: false, conversation, .. } | SessionEvent::Start { conversation, .. } => {
+            SessionEvent::Transcript { path } => {
+                if let Some(id) = Path::new(path).file_stem().and_then(|stem| stem.to_str()).filter(|id| !id.is_empty()) {
+                    return Some(id.to_string());
+                }
+            },
+            SessionEvent::Restarted { conversation, .. } | SessionEvent::Resumed { restored: false, conversation, .. } => {
                 return conversation.clone();
+            },
+            SessionEvent::Start { conversation, args, cmd, .. } => {
+                return conversation.clone().or_else(|| session_id_in(args.iter().map(String::as_str)).or_else(|| session_id_in(words(cmd))));
             },
             _ => {},
         }
     }
     None
+}
+
+/// The value after `--session-id` among `args`.
+fn session_id_in<'a>(args: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        if arg == "--session-id" {
+            return args.next().filter(|id| !id.is_empty()).map(str::to_string);
+        }
+        if let Some(id) = arg.strip_prefix("--session-id=").filter(|id| !id.is_empty()) {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+/// The words of a recorded command line, each without the single quotes Loomfox puts around it.
+fn words(cmd: &str) -> impl Iterator<Item = &str> {
+    cmd.split_whitespace().map(|word| word.trim_matches('\''))
 }
 
 /// A new session file in `sessions_dir`.
@@ -224,7 +262,8 @@ impl TurnClock {
             | SessionEvent::Transcript { .. }
             | SessionEvent::Closed
             | SessionEvent::Conversation { .. }
-            | SessionEvent::Resumed { .. } => {},
+            | SessionEvent::Resumed { .. }
+            | SessionEvent::Restarted { .. } => {},
         }
     }
 

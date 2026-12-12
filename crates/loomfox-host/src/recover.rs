@@ -153,8 +153,13 @@ fn say_fresh(plan: &mut Plan) {
 pub fn respawn(host: &Arc<Host>, file: &Path, agents: &[AgentSpec], size: GridSize) -> Result<(Terminal, Info, bool), String> {
     let Recovery { plan, meta, restored } = plan(file, agents)?;
     loomfox_core::run_end::reopen(file);
-    session::append(file, SessionEvent::Resumed { cmd: plan.cmd.clone(), restored, conversation: plan.conversation.clone() })
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    // A resume goes on with its conversation; with no id known it is a restart, said plainly.
+    let started = if restored {
+        SessionEvent::Resumed { cmd: plan.cmd.clone(), restored, conversation: None }
+    } else {
+        SessionEvent::Restarted { cmd: plan.cmd.clone(), conversation: plan.conversation.clone() }
+    };
+    session::append(file, started).map_err(|error| format!("{}: {error}", file.display()))?;
     // At its prompt, waiting for you: also for agents with no hook to say so.
     session::append(file, SessionEvent::Status { status: SessionStatus::Idle, detail: Some("Recovered".into()) })
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -184,5 +189,92 @@ mod tests {
         let mut args: Vec<String> = vec!["--plugin-dir".into(), gone, "--model".into(), "haiku".into()];
         plugin_again(&mut args, None);
         assert_eq!(args, ["--model", "haiku"]);
+    }
+
+    /// A session file in `dir`'s `sessions` folder, its project folder there, with `lines`.
+    fn session_file(dir: &Path, lines: &[Value]) -> PathBuf {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let file = dir.join("sessions").join("2026-12-12-153902-7dcf40.jsonl");
+        let lines: Vec<Value> = lines
+            .iter()
+            .cloned()
+            .map(|mut line| {
+                if line["event"] == "start" {
+                    line["worktree"] = repo.to_string_lossy().into_owned().into();
+                }
+                line
+            })
+            .collect();
+        std::fs::write(&file, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+        file
+    }
+
+    fn start(cmd: &str) -> Value {
+        serde_json::json!({"ts": "2026-12-12T15:39:02Z", "event": "start", "session": "2026-12-12-153902-7dcf40", "agent": "claude",
+            "fox": null, "company": "Opensource contribution, inc", "project": "forge", "task": null, "cmd": cmd})
+    }
+
+    fn lost() -> [Value; 2] {
+        [
+            serde_json::json!({"ts": "2026-12-12T16:10:00Z", "event": "status", "status": "ready", "detail": "Stop"}),
+            serde_json::json!({"ts": "2026-12-12T17:26:42Z", "event": "exit", "code": null, "how": "host_lost"}),
+        ]
+    }
+
+    /// A Claude Code session started before Loomfox chose its id (no `--session-id` in its
+    /// start, no id kept) resumes the conversation its transcript names, and is given no id.
+    #[test]
+    fn a_session_from_before_launch_ids_resumes_the_conversation_its_transcript_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "c1b1655d-422d-4fba-9721-7b6a0b21bf37";
+        let transcript = format!("/Users/someone/.claude/projects/-forge-repo/{id}.jsonl");
+        let mut lines = vec![
+            start("'claude' --settings '{\"hooks\":{}}'"),
+            serde_json::json!({"ts": "2026-12-12T15:39:02Z", "event": "transcript", "path": transcript}),
+            serde_json::json!({"ts": "2026-12-12T15:39:02Z", "event": "status", "status": "idle", "detail": "SessionStart"}),
+        ];
+        lines.extend(lost());
+        let file = session_file(dir.path(), &lines);
+        let recovery = plan(&file, &catalog::builtins()).unwrap();
+        assert!(recovery.restored);
+        assert_eq!(recovery.plan.args[..2], ["--resume".to_string(), id.to_string()]);
+        assert_eq!(recovery.plan.conversation, None);
+        assert!(!recovery.plan.cmd.contains("--session-id"), "{}", recovery.plan.cmd);
+        assert!(recovery.plan.cmd.contains(&format!("'--resume' '{id}'")), "{}", recovery.plan.cmd);
+    }
+
+    /// The newest word on the conversation wins: a transcript after `/clear` over the id given at
+    /// launch; with no transcript, the id in the start's command line (files from before starts
+    /// kept it); with none at all, a restart on an id of Loomfox's choosing, said as one.
+    #[test]
+    fn a_lost_session_resumes_its_newest_known_conversation_or_restarts_plainly() {
+        let dir = tempfile::tempdir().unwrap();
+        let given = "'claude' '--session-id' '47ce54bd-0000-4000-8000-000000000001' --settings '{}'";
+        let mut lines = vec![
+            start(given),
+            serde_json::json!({"ts": "2026-12-12T15:40:00Z", "event": "transcript", "path": "/p/47ce54bd-0000-4000-8000-000000000001.jsonl"}),
+            serde_json::json!({"ts": "2026-12-12T15:50:00Z", "event": "transcript", "path": "/p/9a0e1f2c-0000-4000-8000-000000000002.jsonl"}),
+        ];
+        lines.extend(lost());
+        let cleared = plan(&session_file(&dir.path().join("cleared"), &lines), &catalog::builtins()).unwrap();
+        assert_eq!(cleared.plan.args[..2], ["--resume".to_string(), "9a0e1f2c-0000-4000-8000-000000000002".to_string()]);
+        assert!(!cleared.plan.args.iter().any(|arg| arg == "--session-id"), "{:?}", cleared.plan.args);
+
+        let mut lines = vec![start(given)];
+        lines.extend(lost());
+        let from_cmd = plan(&session_file(&dir.path().join("cmd"), &lines), &catalog::builtins()).unwrap();
+        assert_eq!(from_cmd.plan.args[..2], ["--resume".to_string(), "47ce54bd-0000-4000-8000-000000000001".to_string()]);
+        assert!(!from_cmd.plan.args.iter().any(|arg| arg == "--session-id"), "{:?}", from_cmd.plan.args);
+
+        let mut lines = vec![start("'claude' --settings '{}'")];
+        lines.extend(lost());
+        let file = session_file(&dir.path().join("none"), &lines);
+        let restart = plan(&file, &catalog::builtins()).unwrap();
+        assert!(!restart.restored);
+        let chosen = restart.plan.conversation.clone().expect("a new id of Loomfox's choosing");
+        assert_eq!(restart.plan.args[..2], ["--session-id".to_string(), chosen]);
+        assert!(!restart.plan.args.iter().any(|arg| arg == "--resume"));
     }
 }

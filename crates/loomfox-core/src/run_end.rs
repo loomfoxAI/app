@@ -69,14 +69,14 @@ impl How {
     }
 }
 
-/// A session file's exit line, if it has one: its code and how. One before a `resumed` line (its
-/// program started again in its place, [`reopen`]) doesn't count.
+/// A session file's exit line, if it has one: its code and how. One before a `resumed` or
+/// `restarted` line (its program started again in its place, [`reopen`]) doesn't count.
 pub fn exit_line(session_file: &Path) -> Option<(Option<i32>, Option<String>)> {
     let text = crate::read_regular(session_file)?;
     for line in text.lines().rev() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         match value.get("event").and_then(serde_json::Value::as_str) {
-            Some("resumed") => return None,
+            Some("resumed" | "restarted") => return None,
             Some("exit") => {
                 let code = value.get("code").and_then(serde_json::Value::as_i64).and_then(|code| i32::try_from(code).ok());
                 return Some((code, value.get("how").and_then(serde_json::Value::as_str).map(str::to_string)));
@@ -330,6 +330,26 @@ mod tests {
     use super::*;
     use crate::fox::{GOD, NewFox, create_fox};
     use crate::mail::{Kind, NewMail, post};
+
+    /// A restart after the host went (no conversation id was known) reopens the session as a
+    /// resume does: the exit before it no longer counts, nor what it said before.
+    #[test]
+    fn a_restart_like_a_resume_leaves_the_exit_before_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        for word in ["resumed", "restarted"] {
+            let file = dir.path().join(format!("{word}.jsonl"));
+            let lines = [
+                r#"{"ts":"2026-12-12T15:39:02Z","event":"start","session":"s","agent":"claude","worktree":"/x"}"#.to_string(),
+                r#"{"ts":"2026-12-12T16:00:00Z","event":"status","status":"working"}"#.to_string(),
+                r#"{"ts":"2026-12-12T17:26:42Z","event":"exit","code":null,"how":"host_lost"}"#.to_string(),
+                format!(r#"{{"ts":"2026-12-12T17:26:43Z","event":"{word}","cmd":"claude"}}"#),
+            ];
+            std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+            assert_eq!(exit_line(&file), None, "{word}");
+            let session = crate::usage::read_session(&file, "").unwrap();
+            assert!(!session.exited && session.status.is_none(), "{word}: {session:?}");
+        }
+    }
 
     /// `globes/me/companies/co`, with a folder project `shop` and two workers.
     fn company() -> (tempfile::TempDir, Company) {
