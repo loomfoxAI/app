@@ -9,7 +9,7 @@ use crate::data::WorktreeRow;
 
 use crate::shell::organisms::terminal_view::Launch;
 use crate::shell::{
-    MODES, RAIL, Shell, TOP_BAR, profile_target,
+    MODES, RAIL, Shell, profile_target,
 };
 use crate::tokens::brand;
 use crate::tokens::icons::{CHEVRON_RIGHT, GIT_BRANCH, PLUS, icon};
@@ -17,7 +17,6 @@ use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::kbd::Kbd;
 use crate::ui::scroll_area::ScrollArea;
-use crate::ui::tabs::Tabs;
 use crate::ui::tooltip::Tooltip;
 
 /// Code mode's top bar, as its boards draw it (Companies' stays at [`TOP_BAR`]).
@@ -39,57 +38,18 @@ pub(in crate::shell) fn empty_state(title: &str, line: &str, theme: &Theme) -> D
 
 // Top bar and modes.
 impl Shell {
-    /// Code's boards draw the new bar (segmented pill, wordmark, 48px); Companies' boards keep
-    /// the plain one (tab-style modes, Search ⌘K, 44px).
+    /// One bar for every mode (the Code and Market boards' bar): a segmented pill with the
+    /// current mode in fox orange, and on the right Search ⌘K beside the wordmark. Its height
+    /// and look never change as you switch modes.
     pub(in crate::shell) fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        if self.mode == crate::shell::CODE_MODE {
-            return self.code_top_bar(theme, cx);
-        }
-        let switcher = MODES.iter().fold(Tabs::new("mode", self.mode), |tabs, mode| tabs.tab(*mode)).on_select(
-            cx.listener(|this, ix: &usize, window, cx| this.set_mode(*ix, window, cx)),
-        );
-        div()
-            .flex_none()
-            .h(px(TOP_BAR))
-            .flex()
-            .items_center()
-            .justify_center()
-            .relative()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(brand::panel())
-            .child(crate::shell::pages::onboarding::probed("top-modes", switcher))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(12.0))
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        div()
-                            .id("top-search")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .hover(|this| this.text_color(theme.foreground))
-                            .child("Search")
-                            .child(Kbd::new("⌘K"))
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::Search), cx)),
-                    ),
-            )
+        self.code_top_bar(theme, cx)
     }
 
     fn code_top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         // The mode switcher: a segmented pill, the current mode filled in fox orange.
         let modes = MODES.iter().enumerate().map(|(ix, mode)| {
             let on = ix == self.mode;
-            div()
+            crate::shell::pages::onboarding::probed(format!("mode-{ix}"), div()
                 .id(("mode", ix))
                 .px(px(16.0))
                 .py(px(5.0))
@@ -102,7 +62,7 @@ impl Shell {
                     this.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| this.set_mode(ix, window, cx)))
-                .child(*mode)
+                .child(*mode))
         });
         let switcher = div()
             .flex()
@@ -124,7 +84,7 @@ impl Shell {
             .border_color(theme.border)
             .bg(brand::panel())
             .child(crate::shell::pages::onboarding::probed("top-modes", switcher))
-            // The wordmark; ⌘K's search stays on its shortcut and in the menu.
+            // Search ⌘K, then the wordmark.
             .child(
                 div()
                     .absolute()
@@ -133,10 +93,22 @@ impl Shell {
                     .bottom_0()
                     .flex()
                     .items_center()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child("loomfox"),
+                    .gap_4()
+                    .child(
+                        div()
+                            .id("top-search")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(theme.muted_foreground)
+                            .hover(|this| this.text_color(theme.foreground))
+                            .child("Search")
+                            .child(Kbd::new("⌘K"))
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::Search), cx)),
+                    )
+                    .child(div().text_size(px(14.0)).font_weight(FontWeight::BOLD).text_color(theme.foreground).child("loomfox")),
             )
     }
 }

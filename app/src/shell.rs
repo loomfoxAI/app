@@ -89,7 +89,6 @@ const MODES: [&str; 3] = ["Companies", "Code", "Market"];
 const COMPANIES_MODE: usize = 0;
 const CODE_MODE: usize = 1;
 const MARKET_MODE: usize = 2;
-const TOP_BAR: f32 = 44.0;
 const RAIL: f32 = 72.0;
 const SIDEBAR: f32 = 260.0;
 pub(in crate::shell) const RIGHT_PANEL: f32 = 300.0;
