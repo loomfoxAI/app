@@ -697,7 +697,6 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         })
         .collect();
     let dispatched = loomfox_core::dispatch::list(&company);
-    let home = home(&company.path, &rows, &titles, &statuses, &dispatched);
     let ids: HashMap<(String, String), (Option<String>, String)> = rows
         .iter()
         .filter_map(|row| {
@@ -705,6 +704,12 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             Some(((projects.get(row.project)?.id.clone(), task.key.clone()), (task.id.clone(), task.title.clone())))
         })
         .collect();
+    let moves = loomfox_core::activity::status_moves(&company.path);
+    let moved: HashMap<(String, String), u64> = ids
+        .iter()
+        .filter_map(|(key, (id, _))| Some((key.clone(), *moves.get(id.as_deref()?)?)))
+        .collect();
+    let home = home(&company.path, &rows, &titles, &statuses, &moved, &dispatched);
     note_task_states(&company.path, &home.runs, &ids);
     let live: Vec<_> = dispatched.into_iter().filter(|run| run.ended.is_none()).collect();
     let runs = live
@@ -809,17 +814,25 @@ fn channel_runs(company: &std::path::Path, dispatched: &[loomfox_core::dispatch:
     out
 }
 
+/// Whether a session that is over ended before its task last moved status (sent back from
+/// review, reopened from Done, moved by hand): what it said then is no longer the task's state,
+/// so its "stopped without reporting" isn't shown or logged against the moved task.
+fn over_before_move(state: &TaskState, last: u64, moved: Option<u64>, now: u64) -> bool {
+    !state.face(now).running && moved.is_some_and(|moved| last < moved)
+}
+
 /// A session without a task asks you for at most this long (the host may have gone away
 /// without saying so).
 const QUESTION_FRESH: u64 = 24 * 60 * 60;
 
 /// `titles` and `statuses`: each task's title and status by (project id, task key), for what a
-/// session works on.
+/// session works on; `moved`: when each last moved status (see [`over_before_move`]).
 fn home(
     company: &std::path::Path,
     rows: &[WorktreeRow],
     titles: &HashMap<(String, String), String>,
     statuses: &HashMap<(String, String), TaskStatus>,
+    moved: &HashMap<(String, String), u64>,
     dispatched: &[loomfox_core::dispatch::Run],
 ) -> HomeView {
     let month = usage::this_month();
@@ -861,6 +874,9 @@ fn home(
             let state = task_state::derive(task_status, &[facts], app_started, now);
             let face = state.face(now);
             let tasked = key.as_ref().is_some_and(|key| statuses.contains_key(key));
+            if tasked && over_before_move(&state, session.last, key.as_ref().and_then(|key| moved.get(key)).copied(), now) {
+                return None;
+            }
             shown(tasked, &state, now).then(|| RunView {
                 file: session.file.clone(),
                 worktree: session.worktree.clone(),
