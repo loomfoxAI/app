@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
     SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point,
     prelude::*, px, size,
 };
@@ -21,7 +21,7 @@ use loomfox_agents::catalog::AgentSpec;
 use loomfox_agents::front::{FrontTracker, Look, title_status};
 use loomfox_agents::session::{SessionEvent, SessionFile, Tail};
 use loomfox_term::{
-    CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, ProgramState, Rgb, Snapshot,
+    CellSnapshot, CursorShape, GridSize, KeyInput, Link, MouseModifiers, MouseReport, Palette, ProgramState, Rgb, Snapshot,
     TermColor, TermEvent, Terminal, encode_mouse, key_to_bytes,
 };
 
@@ -99,6 +99,10 @@ pub struct TerminalView {
     held: Option<loomfox_term::MouseButton>,
     /// The cell of the last reported move, so a move within a cell isn't sent again.
     last_cell: Option<(u16, u16)>,
+    /// Where the mouse last was over the terminal.
+    pointer: Option<Point<Pixels>>,
+    /// The link under the mouse while Command is held: underlined, and opened on click.
+    link: Option<Link>,
     /// The session host's id for the program, when the host runs it.
     host_id: Option<u64>,
     /// The connection to the host that runs it: when that host goes away, the program went
@@ -387,6 +391,8 @@ impl TerminalView {
             grid: Rc::default(),
             held: None,
             last_cell: None,
+            pointer: None,
+            link: None,
             host_id: None,
             host: None,
             own_session: None,
@@ -796,8 +802,45 @@ impl TerminalView {
         true
     }
 
+    /// The cell under `position`, or `None` outside the grid.
+    fn cell_in_grid(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
+        let (origin, cell_width) = self.grid.get()?;
+        let size = self.terminal.as_ref()?.size();
+        let col = f32::from(position.x - origin.x) / f32::from(cell_width);
+        let row = f32::from(position.y - origin.y) / LINE_HEIGHT;
+        let inside = col >= 0.0 && row >= 0.0 && col < f32::from(size.cols) && row < f32::from(size.rows);
+        inside.then_some((col as usize, row as usize))
+    }
+
+    /// The openable link under `position`.
+    fn link_under(&self, position: Point<Pixels>) -> Option<Link> {
+        let (col, row) = self.cell_in_grid(position)?;
+        self.terminal.as_ref()?.snapshot().link_at(row, col)
+    }
+
+    /// Follows the mouse for Command-hover: the link under it is underlined while Command is
+    /// held, as in iTerm, Ghostty and VS Code.
+    fn hover_link(&mut self, position: Option<Point<Pixels>>, modifiers: Modifiers, cx: &mut Context<Self>) {
+        self.pointer = position;
+        let link = position.filter(|_| modifiers.platform).and_then(|position| self.link_under(position));
+        if link != self.link {
+            self.link = link;
+            cx.notify();
+        }
+    }
+
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // Command-click opens a link in the browser, even while the program tracks the mouse;
+        // the program never sees that click.
+        if event.button == MouseButton::Left
+            && event.modifiers.platform
+            && let Some(link) = self.link_under(event.position)
+        {
+            cx.open_url(&link.uri);
+            cx.stop_propagation();
+            return;
+        }
         let Some(button) = term_button(event.button) else { return };
         if self.report(MouseReport::Press(button), event.position, event.modifiers) {
             self.held = Some(button);
@@ -812,7 +855,8 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_link(Some(event.position), event.modifiers, cx);
         let held = self.held.filter(|_| event.pressed_button.is_some());
         self.report(MouseReport::Move(held), event.position, event.modifiers);
     }
@@ -914,7 +958,7 @@ impl Render for TerminalView {
             .min_w_0()
             .size_full()
             .bg(background)
-            .cursor_text()
+            .map(|root| if self.link.is_some() { root.cursor_pointer() } else { root.cursor_text() })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
@@ -922,6 +966,14 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.hover_link(this.pointer, event.modifiers, cx);
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    this.hover_link(None, window.modifiers(), cx);
+                }
+            }))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 this.drop_paths(paths.paths(), cx);
                 window.focus(&this.focus, cx);
@@ -1039,7 +1091,20 @@ fn prepaint(
             cell_width: f32::from(cell_width).round() as u16,
             cell_height: LINE_HEIGHT as u16,
         });
-        Some(terminal.snapshot())
+        let mut snapshot = terminal.snapshot();
+        // The hovered link is looked up again on the new screen, so it follows the output.
+        if view.link.is_some() {
+            let cell = view.pointer.and_then(|position| view.cell_in_grid(position));
+            view.link = cell.and_then(|(col, row)| snapshot.link_at(row, col));
+        }
+        if let Some(link) = &view.link {
+            for (row, cells) in snapshot.rows.iter_mut().enumerate() {
+                for (col, cell) in cells.iter_mut().enumerate() {
+                    cell.underline |= link.contains(row, col);
+                }
+            }
+        }
+        Some(snapshot)
     });
     Frame { snapshot, font, cell_width }
 }
